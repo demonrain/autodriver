@@ -45,6 +45,16 @@ describe("whatslink normalization", () => {
     expect(getCacheTtlMs("error")).toBe(10 * 60 * 1000);
   });
 
+  it("keeps every valid upstream preview instead of capping the frame count", () => {
+    const screenshots = Array.from({ length: 18 }, (_, index) => ({
+      time: index * 30,
+      screenshot: `https://whatslink.info/image/frame${index}`
+    }));
+    expect(
+      normalizeWhatslinkResponse({ type: "VIDEO", screenshots }).screenshots
+    ).toEqual(screenshots);
+  });
+
   it("only accepts http or https upstream base URLs", () => {
     expect(sanitizeWhatslinkBaseUrl("https://whatslink.info").origin).toBe(
       "https://whatslink.info"

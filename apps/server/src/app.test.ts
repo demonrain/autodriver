@@ -17,7 +17,7 @@ describe("app API", () => {
     ensureSchema(sqlite);
     client = {
       resolve: vi.fn(async () => ({
-        status: "ok",
+        status: "ok" as const,
         type: "FOLDER",
         fileType: "folder",
         name: "ROYD-327-C",
@@ -44,6 +44,182 @@ describe("app API", () => {
   });
 
   let app: ReturnType<typeof createApp>;
+
+  async function account(admin = false) {
+    const response = await app.request("/api/auth/register", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        email: "member@example.com",
+        password: "password123"
+      })
+    });
+    const { user } = await response.json();
+    if (admin)
+      sqlite
+        .prepare("UPDATE users SET role = 'admin' WHERE id = ?")
+        .run(user.id);
+    return { cookie: response.headers.get("set-cookie") ?? "", user };
+  }
+
+  it("protects the history-free admin resolver from guests and regular users", async () => {
+    const options = {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ magnet })
+    };
+    expect(
+      (await app.request("/api/admin/magnets/resolve", options)).status
+    ).toBe(401);
+    const { cookie } = await account();
+    expect(
+      (
+        await app.request("/api/admin/magnets/resolve", {
+          ...options,
+          headers: { ...options.headers, cookie }
+        })
+      ).status
+    ).toBe(403);
+    expect(client.resolve).not.toHaveBeenCalled();
+  });
+
+  it.each(["upstream", "cache", "failure"])(
+    "does not record admin rechecks on %s",
+    async (scenario) => {
+      const { cookie } = await account(true);
+      if (scenario === "cache") {
+        await app.request("/api/magnets/resolve", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ magnet })
+        });
+      }
+      if (scenario === "failure")
+        vi.mocked(client.resolve).mockRejectedValueOnce(
+          new Error("upstream down")
+        );
+      const before = sqlite
+        .prepare("SELECT COUNT(*) AS count FROM query_events")
+        .get();
+      const response = await app.request("/api/admin/magnets/resolve", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ magnet })
+      });
+      expect(response.status).toBe(scenario === "failure" ? 502 : 200);
+      expect(
+        sqlite.prepare("SELECT COUNT(*) AS count FROM query_events").get()
+      ).toEqual(before);
+      const history = await app.request("/api/me/history", {
+        headers: { cookie }
+      });
+      expect((await history.json()).items).toHaveLength(0);
+    }
+  );
+
+  it("paginates all queries with usernames, exact timestamps and a stable order", async () => {
+    const { cookie, user } = await account(true);
+    const insert = sqlite.prepare(
+      "INSERT INTO query_events (id,user_id,actor_key,info_hash,status,source,created_at) VALUES (?,?,?,?,'ok','cache',?)"
+    );
+    for (let i = 0; i < 25; i++)
+      insert.run(
+        `q${i}`,
+        i % 2 ? null : user.id,
+        i % 2 ? "guest:1.2.3.4" : `user:${user.id}`,
+        "a".repeat(40),
+        1700000000000
+      );
+    const first = await (
+      await app.request("/api/admin/queries?page=1&pageSize=10", {
+        headers: { cookie }
+      })
+    ).json();
+    const second = await (
+      await app.request("/api/admin/queries?page=2&pageSize=10", {
+        headers: { cookie }
+      })
+    ).json();
+    expect(first).toMatchObject({
+      page: 1,
+      pageSize: 10,
+      total: 25,
+      totalPages: 3
+    });
+    expect(first.items).toHaveLength(10);
+    expect(first.items[0]).toMatchObject({
+      id: "q24",
+      username: user.email,
+      queriedAt: 1700000000000,
+      infoHash: "a".repeat(40)
+    });
+    expect(first.items[1].username).toBeNull();
+    expect(second.items[0].id).toBe("q14");
+    expect(
+      new Set(
+        [...first.items, ...second.items].map((item: { id: string }) => item.id)
+      ).size
+    ).toBe(20);
+    const last = await (
+      await app.request("/api/admin/queries?page=999&pageSize=10", {
+        headers: { cookie }
+      })
+    ).json();
+    expect(last).toMatchObject({ page: 3, totalPages: 3 });
+    expect(last.items).toHaveLength(5);
+    const invalid = await (
+      await app.request("/api/admin/queries?page=-1&pageSize=NaN", {
+        headers: { cookie }
+      })
+    ).json();
+    expect(invalid).toMatchObject({ page: 1, pageSize: 20 });
+    const bounded = await (
+      await app.request("/api/admin/queries?pageSize=999999", {
+        headers: { cookie }
+      })
+    ).json();
+    expect(bounded.pageSize).toBe(100);
+  });
+
+  it("returns usable pagination metadata for an empty query history", async () => {
+    const { cookie } = await account(true);
+    const response = await app.request("/api/admin/queries", {
+      headers: { cookie }
+    });
+    expect(await response.json()).toMatchObject({
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 20,
+      totalPages: 1
+    });
+  });
+
+  it("shows the submitting account as the suggestion username and keeps guests anonymous", async () => {
+    const { cookie, user } = await account(true);
+    const requestHeaders: Record<string, string>[] = [
+      { "content-type": "application/json", cookie },
+      { "content-type": "application/json" }
+    ];
+    for (const headers of requestHeaders) {
+      const response = await app.request("/api/suggestions", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ content: "更多预览帧" })
+      });
+      expect(response.status).toBe(201);
+    }
+    const response = await app.request("/api/admin/suggestions", {
+      headers: { cookie }
+    });
+    const { items } = await response.json();
+    expect(items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ username: user.email }),
+        expect.objectContaining({ username: null })
+      ])
+    );
+  });
 
   it("lets guests resolve a magnet and caches the result", async () => {
     const first = await app.request("/api/magnets/resolve", {
@@ -77,10 +253,11 @@ describe("app API", () => {
       db,
       sqlite,
       whatslink: client,
-      previewFetch: vi.fn(async () =>
-        new Response("image-bytes", {
-          headers: { "content-type": "image/jpeg" }
-        })
+      previewFetch: vi.fn(
+        async () =>
+          new Response("image-bytes", {
+            headers: { "content-type": "image/jpeg" }
+          })
       ),
       config: {
         appOrigin: "http://localhost:3000",
@@ -101,7 +278,10 @@ describe("app API", () => {
     const register = await app.request("/api/auth/register", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email: "user@example.com", password: "password123" })
+      body: JSON.stringify({
+        email: "user@example.com",
+        password: "password123"
+      })
     });
     const cookie = register.headers.get("set-cookie") ?? "";
 
@@ -178,7 +358,10 @@ describe("app API", () => {
     const register = await app.request("/api/auth/register", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email: "board@example.com", password: "password123" })
+      body: JSON.stringify({
+        email: "board@example.com",
+        password: "password123"
+      })
     });
     const cookie = register.headers.get("set-cookie") ?? "";
     const authedBoard = await app.request("/api/leaderboard", {
@@ -201,7 +384,9 @@ describe("app API", () => {
     // Param route must not swallow the leaderboard endpoint.
     const legacyCollision = await app.request("/api/magnets/leaderboard");
     expect(legacyCollision.status).toBe(400);
-    expect(await legacyCollision.json()).toMatchObject({ error: "HASH_INVALID" });
+    expect(await legacyCollision.json()).toMatchObject({
+      error: "HASH_INVALID"
+    });
 
     // Same actor clicking the same vote again cancels it.
     const cancel = await app.request(`/api/magnets/${hash}/feedback`, {

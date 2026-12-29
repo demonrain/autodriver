@@ -2,7 +2,8 @@ import type {
   LeaderboardItemDto,
   MagnetMetadataDto,
   SafeUserDto,
-  SuggestionDto
+  SuggestionDto,
+  AdminQueriesDto
 } from "../../../packages/shared/src";
 
 type ApiOptions = {
@@ -28,7 +29,7 @@ async function apiFetch<T>(path: string, options: ApiOptions = {}): Promise<T> {
   const contentType = response.headers.get("content-type") ?? "";
   const isJson = contentType.includes("application/json");
   const data = isJson
-    ? await response.json().catch(() => ({} as Record<string, unknown>))
+    ? await response.json().catch(() => ({}) as Record<string, unknown>)
     : ({} as Record<string, unknown>);
 
   // SPA fallback can return HTML 200 for unknown /api routes on old servers.
@@ -62,6 +63,12 @@ export class ApiError extends Error {
   }
 }
 
+export type ResolveResponse = {
+  source: "cache" | "upstream";
+  screenshotsEnabled: boolean;
+  data: MagnetMetadataDto;
+};
+
 export const api = {
   session: () => apiFetch<{ user: SafeUserDto | null }>("/api/auth/session"),
   health: () =>
@@ -85,11 +92,15 @@ export const api = {
     }),
   logout: () => apiFetch<{ ok: true }>("/api/auth/logout", { method: "POST" }),
   resolveMagnet: (magnet: string) =>
-    apiFetch<{
-      source: "cache" | "upstream";
-      screenshotsEnabled: boolean;
-      data: MagnetMetadataDto;
-    }>("/api/magnets/resolve", { method: "POST", body: { magnet } }),
+    apiFetch<ResolveResponse>("/api/magnets/resolve", {
+      method: "POST",
+      body: { magnet }
+    }),
+  adminResolveMagnet: (magnet: string) =>
+    apiFetch<ResolveResponse>("/api/admin/magnets/resolve", {
+      method: "POST",
+      body: { magnet }
+    }),
   submitFeedback: (hash: string, vote: "up" | "down") =>
     apiFetch<{ data: MagnetMetadataDto }>(`/api/magnets/${hash}/feedback`, {
       method: "POST",
@@ -131,10 +142,10 @@ export const api = {
       };
     }>("/api/admin/stats"),
   adminUsers: () => apiFetch<{ items: SafeUserDto[] }>("/api/admin/users"),
-  adminQueries: () =>
-    apiFetch<{
-      items: Array<Record<string, unknown> & { magnetLink?: string }>;
-    }>("/api/admin/queries"),
+  adminQueries: (page = 1, pageSize = 20) =>
+    apiFetch<AdminQueriesDto>(
+      `/api/admin/queries?page=${page}&pageSize=${pageSize}`
+    ),
   adminSuggestions: () =>
     apiFetch<{ items: SuggestionDto[] }>("/api/admin/suggestions"),
   adminHealth: () =>

@@ -70,6 +70,29 @@ export type SuggestionDto = {
   id: string;
   content: string;
   email: string | null;
+  /** Accounts currently use their email as their username. */
+  username: string | null;
   actorKey: string;
   createdAt: number;
+};
+
+export type AdminQueryDto = {
+  id: string;
+  infoHash: string;
+  name: string | null;
+  username: string | null;
+  actorKey: string;
+  source: string;
+  status: MagnetStatus;
+  queriedAt: number;
+  size: number | null;
+  magnetLink: string;
+};
+
+export type AdminQueriesDto = {
+  items: AdminQueryDto[];
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
 };

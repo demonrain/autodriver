@@ -5,18 +5,17 @@ import {
   Copy,
   Database,
   Gauge,
-  Heart,
   History,
   LogOut,
+  Layers3,
+  Sparkles,
   MessageSquarePlus,
   Search,
   Shield,
-  ThumbsDown,
-  ThumbsUp,
   Trophy,
   UserRound
 } from "lucide-react";
-import { startTransition, useDeferredValue, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import type {
   LeaderboardItemDto,
   MagnetMetadataDto,
@@ -24,14 +23,18 @@ import type {
   SuggestionDto
 } from "../../../packages/shared/src";
 import { canonicalizeMagnetInput } from "../../../packages/shared/src";
-import { ApiError, api } from "./api";
-import { resolveMagnetFromBrowser } from "./whatslinkClient";
+import { api } from "./api";
+import { resolveLink, errorMessage } from "./resolve";
+import { ResultPanel } from "./ResultPanel";
+import { BatchView } from "./BatchView";
+import { RecentQueries } from "./RecentQueries";
+import { Dialog } from "./Dialog";
 
 const sampleMagnet =
   "magnet:?xt=urn:btih:7c1da06ef6898eaf9cabf879e44450417f5ae63f&dn=ROYD-327-C";
 
 const magnetPlaceholder =
-  "可贴完整磁力链接，或直接填入 Hash，如 709314680ed7fdec766e5d11441295d2e01a9251（会自动补全 magnet:?xt=urn:btih:）";
+  "粘贴 magnet:?xt=urn:btih:…\n或直接输入 40 位 / 32 位 Hash";
 
 type View = "search" | "library" | "admin";
 
@@ -39,7 +42,6 @@ export default function App() {
   const [user, setUser] = useState<SafeUserDto | null>(null);
   const [view, setView] = useState<View>("search");
   const [magnet, setMagnet] = useState("");
-  const deferredMagnet = useDeferredValue(magnet);
   const [result, setResult] = useState<MagnetMetadataDto | null>(null);
   const [source, setSource] = useState<"cache" | "upstream" | "client" | null>(
     null
@@ -50,12 +52,17 @@ export default function App() {
   const [leaderboardTick, setLeaderboardTick] = useState(0);
 
   useEffect(() => {
-    api.session().then((session) => setUser(session.user)).catch(() => {
-      setUser(null);
-    });
+    api
+      .session()
+      .then((session) => setUser(session.user))
+      .catch(() => {
+        setUser(null);
+      });
     api
       .health()
-      .then((health) => setScreenshotsEnabled(health.settings.screenshotsEnabled))
+      .then((health) =>
+        setScreenshotsEnabled(health.settings.screenshotsEnabled)
+      )
       .catch(() => undefined);
   }, []);
 
@@ -68,56 +75,33 @@ export default function App() {
   }
 
   async function resolveMagnet() {
+    if (busy) return;
+    if (!magnet.trim()) {
+      setStatus("请先输入磁力链接或 Hash");
+      return;
+    }
+    let normalized: string;
+    try {
+      normalized = canonicalizeMagnetInput(magnet);
+    } catch {
+      setStatus("磁力链接或 Hash 格式不正确");
+      return;
+    }
+    setMagnet(normalized);
     setBusy(true);
     setStatus("");
-    const normalized = normalizeMagnetField(deferredMagnet || sampleMagnet);
-    if (normalized !== deferredMagnet) {
-      setMagnet(normalized);
-    }
-    const targetMagnet = normalized || sampleMagnet;
-
-    async function applyClientFallback(): Promise<boolean> {
-      try {
-        const data = await resolveMagnetFromBrowser(targetMagnet);
-        startTransition(() => {
-          setResult(data);
-          setSource("client");
-          setStatus(
-            data.status === "unknown"
-              ? "未查询到可展示的元数据"
-              : "查询完成（浏览器直连 WhatsLink）"
-          );
-        });
-        return true;
-      } catch {
-        return false;
-      }
-    }
-
+    setResult(null);
     try {
-      const response = await api.resolveMagnet(targetMagnet);
+      const response = await resolveLink(normalized);
       setScreenshotsEnabled(response.screenshotsEnabled);
-      if (response.data.status === "error") {
-        if (await applyClientFallback()) return;
-      }
-      startTransition(() => {
-        setResult(response.data);
-        setSource(response.source);
-        setStatus(
-          response.data.status === "unknown"
-            ? "未查询到可展示的元数据"
-            : response.data.status === "error"
-              ? "上游查询暂时不可用"
-              : "查询完成"
-        );
-      });
+      setResult(response.data);
+      setSource(response.source);
+      setStatus(
+        response.data.status === "unknown"
+          ? "未查询到可展示的元数据"
+          : "查询完成"
+      );
     } catch (error) {
-      if (
-        error instanceof ApiError &&
-        error.message === "WHATSLINK_UNAVAILABLE"
-      ) {
-        if (await applyClientFallback()) return;
-      }
       setStatus(errorMessage(error));
     } finally {
       setBusy(false);
@@ -138,16 +122,25 @@ export default function App() {
           <span>窝要验牌</span>
         </button>
         <nav className="nav">
-          <button className={view === "search" ? "active" : ""} onClick={() => setView("search")}>
+          <button
+            className={view === "search" ? "active" : ""}
+            onClick={() => setView("search")}
+          >
             <Search size={16} />
             验牌
           </button>
-          <button className={view === "library" ? "active" : ""} onClick={() => setView("library")}>
+          <button
+            className={view === "library" ? "active" : ""}
+            onClick={() => setView("library")}
+          >
             <Bookmark size={16} />
             历史收藏
           </button>
           {user?.role === "admin" ? (
-            <button className={view === "admin" ? "active" : ""} onClick={() => setView("admin")}>
+            <button
+              className={view === "admin" ? "active" : ""}
+              onClick={() => setView("admin")}
+            >
               <Shield size={16} />
               管理后台
             </button>
@@ -175,7 +168,9 @@ export default function App() {
           <SearchView
             magnet={magnet}
             setMagnet={setMagnet}
-            onMagnetBlur={() => setMagnet((value) => normalizeMagnetField(value))}
+            onMagnetBlur={() =>
+              setMagnet((value) => normalizeMagnetField(value))
+            }
             busy={busy}
             status={status}
             source={source}
@@ -210,53 +205,139 @@ function SearchView(props: {
   onResultChange: (value: MagnetMetadataDto | null) => void;
   onScoreChanged: () => void;
 }) {
+  const [mode, setMode] = useState<"single" | "batch">("single");
   return (
     <section className="search-grid">
       <div className="query-panel">
         <div className="section-title">
-          <h1>先偷看一眼，再决定要不要下</h1>
-          <p>贴上磁力链接或 Hash 验一验牌面；游客可直接查询，登录后可保存历史与收藏。</p>
+          <span className="eyebrow">
+            <Sparkles size={14} /> 磁力资源，一眼看清
+          </span>
+          <h1>
+            <span>先偷看一眼，</span>
+            <span>再决定要不要下</span>
+          </h1>
+          <p>
+            贴上磁力链接或 Hash
+            验一验牌面；游客可直接查询，登录后可保存历史与收藏。
+          </p>
         </div>
-        <textarea
-          value={props.magnet}
-          onChange={(event) => props.setMagnet(event.target.value)}
-          onBlur={props.onMagnetBlur}
-          placeholder={magnetPlaceholder}
-        />
-        <div className="actions-row">
-          <button className="primary-button" disabled={props.busy} onClick={props.onResolve}>
-            <Search size={18} />
-            {props.busy ? "验牌中" : "开始验牌"}
+        <div className="query-tabs" role="tablist" aria-label="验牌方式">
+          <button
+            id="single-tab"
+            role="tab"
+            aria-selected={mode === "single"}
+            aria-controls="single-panel"
+            disabled={props.busy}
+            onClick={() => setMode("single")}
+          >
+            <Search size={16} />
+            单条验牌
           </button>
-          <button className="secondary-button" onClick={() => props.setMagnet(sampleMagnet)}>
-            填入示例
+          <button
+            id="batch-tab"
+            role="tab"
+            aria-selected={mode === "batch"}
+            aria-controls="batch-panel"
+            disabled={props.busy}
+            onClick={() => setMode("batch")}
+          >
+            <Layers3 size={16} />
+            批量验牌<span>最多 20 条</span>
           </button>
-          <span className="inline-status">{props.status}</span>
         </div>
-        {props.result ? (
-          <ResultPanel
-            result={props.result}
-            source={props.source}
-            screenshotsEnabled={props.screenshotsEnabled}
-            user={props.user}
-            onResultChange={props.onResultChange}
-            onScoreChanged={props.onScoreChanged}
+        <div
+          hidden={mode !== "single"}
+          id="single-panel"
+          role="tabpanel"
+          aria-labelledby="single-tab"
+        >
+          <label className="field-label" htmlFor="magnet-input">
+            磁力链接 / Hash <span>支持 40 位或 32 位 Hash 自动补全</span>
+          </label>
+          <textarea
+            id="magnet-input"
+            disabled={props.busy}
+            spellCheck={false}
+            value={props.magnet}
+            onChange={(event) => props.setMagnet(event.target.value)}
+            onBlur={props.onMagnetBlur}
+            placeholder={magnetPlaceholder}
           />
-        ) : (
-          <EmptyResult />
-        )}
+          <div className="actions-row query-actions">
+            <button
+              className="primary-button"
+              disabled={props.busy || !props.magnet.trim()}
+              onClick={props.onResolve}
+            >
+              <Search size={18} />
+              {props.busy ? "验牌中" : "开始验牌"}
+            </button>
+            <button
+              className="secondary-button"
+              disabled={props.busy}
+              onClick={() => props.setMagnet(sampleMagnet)}
+            >
+              填入示例
+            </button>
+            <span className="inline-status" role="status">
+              {props.status}
+            </span>
+          </div>
+          {props.busy ? (
+            <div className="loading-result" role="status">
+              <span className="spinner" />
+              正在获取资源信息与预览…
+            </div>
+          ) : props.result ? (
+            <ResultPanel
+              key={props.result.infoHash}
+              result={props.result}
+              source={props.source}
+              screenshotsEnabled={props.screenshotsEnabled}
+              user={props.user}
+              onResultChange={props.onResultChange}
+              onScoreChanged={props.onScoreChanged}
+            />
+          ) : (
+            <EmptyResult />
+          )}
+        </div>
+        <div
+          hidden={mode !== "batch"}
+          id="batch-panel"
+          role="tabpanel"
+          aria-labelledby="batch-tab"
+        >
+          <BatchView user={props.user} onScoreChanged={props.onScoreChanged} />
+        </div>
         <SuggestionBox />
       </div>
 
       <aside className="summary-rail">
-        <LeaderboardPanel refreshKey={props.leaderboardTick} user={props.user} />
+        <LeaderboardPanel
+          refreshKey={props.leaderboardTick}
+          user={props.user}
+        />
         <Metric icon={<Gauge size={18} />} label="游客额度" value="30 / 小时" />
         <Metric icon={<Clock3 size={18} />} label="成功缓存" value="7 天" />
-        <Metric icon={<Database size={18} />} label="存储策略" value="仅保存 Hash" />
+        <Metric
+          icon={<Database size={18} />}
+          label="存储策略"
+          value="仅保存 Hash"
+        />
         <div className="rail-note">
           <strong>隐私默认值</strong>
-          <span>系统只缓存 Hash 与元数据；完整磁力链接仅对登录用户在排行榜中展示。</span>
+          <span>
+            系统只缓存 Hash 与元数据；完整磁力链接仅对登录用户在排行榜中展示。
+          </span>
         </div>
+        <p className="data-attribution">
+          资源信息与预览来自{" "}
+          <a href="https://whatslink.info" target="_blank" rel="noreferrer">
+            whatslink.info
+          </a>
+        </p>
       </aside>
     </section>
   );
@@ -311,156 +392,6 @@ function SuggestionBox() {
   );
 }
 
-function ResultPanel(props: {
-  result: MagnetMetadataDto;
-  source: "cache" | "upstream" | "client" | null;
-  screenshotsEnabled: boolean;
-  user: SafeUserDto | null;
-  onResultChange: (value: MagnetMetadataDto | null) => void;
-  onScoreChanged: () => void;
-}) {
-  const [revealed, setRevealed] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [voting, setVoting] = useState(false);
-  const [feedbackStatus, setFeedbackStatus] = useState("");
-  const result = props.result;
-
-  async function toggleFavorite() {
-    if (!props.user) return;
-    setSaving(true);
-    try {
-      if (result.isFavorite) {
-        await api.removeFavorite(result.infoHash);
-      } else {
-        await api.addFavorite(result.infoHash);
-      }
-      props.onResultChange({ ...result, isFavorite: !result.isFavorite });
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function submitFeedback(vote: "up" | "down") {
-    setVoting(true);
-    setFeedbackStatus("");
-    try {
-      const response = await api.submitFeedback(result.infoHash, vote);
-      props.onResultChange(response.data);
-      props.onScoreChanged();
-      if (response.data.myVote === 1) {
-        setFeedbackStatus("已记正反馈：牌没有问题");
-      } else if (response.data.myVote === -1) {
-        setFeedbackStatus("已记负反馈：给我擦皮鞋");
-      } else {
-        setFeedbackStatus("已取消本次反馈");
-      }
-    } catch (error) {
-      setFeedbackStatus(errorMessage(error));
-    } finally {
-      setVoting(false);
-    }
-  }
-
-  const emptyPreviewText = props.screenshotsEnabled
-    ? "没有可展示的截图预览"
-    : "管理员已关闭预览";
-
-  return (
-    <article className="result-panel">
-      <div className="result-head">
-        <div>
-          <span className={`status-dot ${result.status}`}>{result.status}</span>
-          <h2>{result.name || "未命名磁力资源"}</h2>
-          <p>{result.infoHash}</p>
-        </div>
-        <button
-          className="secondary-button"
-          disabled={!props.user || saving}
-          onClick={toggleFavorite}
-          title={props.user ? "收藏或取消收藏" : "登录后可收藏"}
-        >
-          <Heart size={17} fill={result.isFavorite ? "currentColor" : "none"} />
-          {result.isFavorite ? "已收藏" : "收藏"}
-        </button>
-      </div>
-      <div className="metadata-strip">
-        <Metric label="大小" value={formatBytes(result.size)} />
-        <Metric label="文件数" value={String(result.count)} />
-        <Metric label="类型" value={result.fileType || result.type || "-"} />
-        <Metric
-          label="来源"
-          value={
-            props.source === "cache"
-              ? "缓存"
-              : props.source === "client"
-                ? "浏览器直连"
-                : "上游"
-          }
-        />
-      </div>
-      <div className="score-strip">
-        <div className="score-badge">
-          <Trophy size={16} />
-          <span>当前得分</span>
-          <strong
-            className={
-              (result.score ?? 0) > 0
-                ? "positive"
-                : (result.score ?? 0) < 0
-                  ? "negative"
-                  : ""
-            }
-          >
-            {formatScore(result.score)}
-          </strong>
-        </div>
-        <div className="feedback-actions">
-          <button
-            className={`feedback-button up ${result.myVote === 1 ? "active" : ""}`}
-            disabled={voting}
-            onClick={() => submitFeedback("up")}
-          >
-            <ThumbsUp size={16} />
-            牌没有问题
-          </button>
-          <button
-            className={`feedback-button down ${result.myVote === -1 ? "active" : ""}`}
-            disabled={voting}
-            onClick={() => submitFeedback("down")}
-          >
-            <ThumbsDown size={16} />
-            给我擦皮鞋
-          </button>
-        </div>
-        {feedbackStatus ? <span className="inline-status">{feedbackStatus}</span> : null}
-      </div>
-      {result.screenshots.length > 0 ? (
-        <div className="screenshots">
-          <div className="screenshots-head">
-            <span>截图预览</span>
-            <button className="link-button" onClick={() => setRevealed((value) => !value)}>
-              {revealed ? "隐藏" : "点击查看"}
-            </button>
-          </div>
-          <div className="screenshot-grid">
-            {result.screenshots.map((item) => (
-              <button
-                className={`screenshot-frame ${revealed ? "revealed" : ""}`}
-                key={item.screenshot}
-                onClick={() => setRevealed(true)}
-              >
-                <img src={item.screenshot} alt="磁力截图预览" loading="lazy" />
-              </button>
-            ))}
-          </div>
-        </div>
-      ) : (
-        <div className="no-preview">{emptyPreviewText}</div>
-      )}
-    </article>
-  );
-}
-
 function LeaderboardPanel(props: {
   refreshKey: number;
   user: SafeUserDto | null;
@@ -507,7 +438,9 @@ function LeaderboardPanel(props: {
       await navigator.clipboard.writeText(item.magnetLink);
       setCopiedHash(item.infoHash);
       window.setTimeout(() => {
-        setCopiedHash((current) => (current === item.infoHash ? null : current));
+        setCopiedHash((current) =>
+          current === item.infoHash ? null : current
+        );
       }, 1600);
     } catch {
       setError("复制失败，请手动选择链接");
@@ -523,7 +456,9 @@ function LeaderboardPanel(props: {
           <span>按社区反馈分数排序</span>
         </div>
       </div>
-      <div className={`leaderboard-hint ${canSeeLinks ? "unlocked" : "locked"}`}>
+      <div
+        className={`leaderboard-hint ${canSeeLinks ? "unlocked" : "locked"}`}
+      >
         {canSeeLinks
           ? "已登录：可查看并复制完整磁力链接"
           : "游客仅看名称与分数；登录后可查看完整磁力链接"}
@@ -537,7 +472,9 @@ function LeaderboardPanel(props: {
         <ol className="leaderboard-list">
           {list.map((item, index) => (
             <li key={`${item.infoHash}-${index}`}>
-              <span className={`rank-badge rank-${Math.min(index + 1, 3)}`}>{index + 1}</span>
+              <span className={`rank-badge rank-${Math.min(index + 1, 3)}`}>
+                {index + 1}
+              </span>
               <div className="leaderboard-item">
                 <strong title={item.name || item.infoHash}>
                   {item.name || shortHash(item.infoHash)}
@@ -578,12 +515,16 @@ function LeaderboardPanel(props: {
 }
 
 function AuthBox({ onSignedIn }: { onSignedIn: (user: SafeUserDto) => void }) {
+  const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
-
-  async function submit() {
+  const [busy, setBusy] = useState(false);
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true);
     setError("");
     try {
       const response =
@@ -591,36 +532,75 @@ function AuthBox({ onSignedIn }: { onSignedIn: (user: SafeUserDto) => void }) {
           ? await api.login(email, password)
           : await api.register(email, password);
       onSignedIn(response.user);
+      setPassword("");
+      setOpen(false);
     } catch (err) {
       setError(errorMessage(err));
+    } finally {
+      setBusy(false);
     }
   }
-
   return (
-    <div className="auth-box">
-      <input
-        value={email}
-        onChange={(event) => setEmail(event.target.value)}
-        placeholder="邮箱"
-        type="email"
-      />
-      <input
-        value={password}
-        onChange={(event) => setPassword(event.target.value)}
-        placeholder="密码"
-        type="password"
-      />
-      <button className="primary-button small" onClick={submit}>
-        {mode === "login" ? "登录" : "注册"}
+    <>
+      <button className="primary-button small" onClick={() => setOpen(true)}>
+        <UserRound size={15} />
+        登录 / 注册
       </button>
-      <button
-        className="link-button"
-        onClick={() => setMode(mode === "login" ? "register" : "login")}
-      >
-        {mode === "login" ? "注册" : "登录"}
-      </button>
-      {error ? <span className="auth-error">{error}</span> : null}
-    </div>
+      {open ? (
+        <Dialog
+          title={mode === "login" ? "欢迎回来" : "创建账号"}
+          description="登录后保存验牌历史、收藏与社区反馈。"
+          className="auth-dialog"
+          onClose={() => setOpen(false)}
+        >
+          <form className="auth-form" onSubmit={submit}>
+            <label>
+              邮箱 / 用户名
+              <input
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                placeholder="邮箱"
+                type="email"
+                autoComplete="username"
+                required
+              />
+            </label>
+            <label>
+              密码
+              <input
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                placeholder="至少 8 位密码"
+                type="password"
+                minLength={8}
+                autoComplete={
+                  mode === "login" ? "current-password" : "new-password"
+                }
+                required
+              />
+            </label>
+            {error ? (
+              <span className="auth-error" role="alert">
+                {error}
+              </span>
+            ) : null}
+            <button className="primary-button" disabled={busy} type="submit">
+              {busy ? "请稍候…" : mode === "login" ? "登录" : "注册"}
+            </button>
+            <button
+              className="link-button"
+              type="button"
+              onClick={() => {
+                setMode(mode === "login" ? "register" : "login");
+                setError("");
+              }}
+            >
+              {mode === "login" ? "还没有账号？注册" : "已有账号？登录"}
+            </button>
+          </form>
+        </Dialog>
+      ) : null}
+    </>
   );
 }
 
@@ -683,6 +663,7 @@ function LibraryView({ user }: { user: SafeUserDto | null }) {
 }
 
 function AdminView({ user }: { user: SafeUserDto | null }) {
+  const [message, setMessage] = useState("");
   const [stats, setStats] = useState<Record<string, number>>({});
   const [settings, setSettings] = useState({
     screenshotsEnabled: true,
@@ -690,9 +671,6 @@ function AdminView({ user }: { user: SafeUserDto | null }) {
     userRateLimitPerHour: 120
   });
   const [users, setUsers] = useState<SafeUserDto[]>([]);
-  const [queries, setQueries] = useState<
-    Array<Record<string, unknown> & { magnetLink?: string }>
-  >([]);
   const [suggestions, setSuggestions] = useState<SuggestionDto[]>([]);
   const [health, setHealth] = useState<{
     ok: boolean;
@@ -702,48 +680,64 @@ function AdminView({ user }: { user: SafeUserDto | null }) {
 
   useEffect(() => {
     if (user?.role !== "admin") return;
-    Promise.all([
-      api.adminStats(),
-      api.adminUsers(),
-      api.adminQueries(),
-      api.adminSuggestions(),
-      api.adminHealth()
-    ])
-      .then(
-        ([
-          statsResponse,
-          usersResponse,
-          queriesResponse,
-          suggestionsResponse,
-          healthResponse
-        ]) => {
-          setStats(statsResponse.stats);
-          setSettings(statsResponse.settings);
-          setUsers(usersResponse.items);
-          setQueries(queriesResponse.items);
-          setSuggestions(suggestionsResponse.items);
-          setHealth(healthResponse.whatslink);
-        }
-      )
-      .catch(() => undefined);
+    Promise.all([api.adminStats(), api.adminUsers(), api.adminSuggestions()])
+      .then(([statsResponse, usersResponse, suggestionsResponse]) => {
+        setStats(statsResponse.stats);
+        setSettings(statsResponse.settings);
+        setUsers(usersResponse.items);
+        setSuggestions(suggestionsResponse.items);
+      })
+      .catch((error) => setMessage(errorMessage(error)));
+    api
+      .adminHealth()
+      .then((response) => setHealth(response.whatslink))
+      .catch(() => setHealth(null));
   }, [user]);
 
   async function updateScreenshots(enabled: boolean) {
-    const response = await api.updateSettings({ screenshotsEnabled: enabled });
-    setSettings(response.settings);
+    try {
+      const response = await api.updateSettings({
+        screenshotsEnabled: enabled
+      });
+      setSettings(response.settings);
+      setMessage("");
+    } catch (error) {
+      setMessage(errorMessage(error));
+    }
   }
 
   if (user?.role !== "admin") {
-    return <Gate title="管理员权限 required" />;
+    return <Gate title="需要管理员权限" />;
   }
 
   return (
     <section className="admin-grid">
+      {message ? (
+        <p className="error-banner" role="alert">
+          {message}
+        </p>
+      ) : null}
       <div className="stats-row">
-        <Metric icon={<UserRound size={18} />} label="用户" value={String(stats.users ?? 0)} />
-        <Metric icon={<Activity size={18} />} label="查询" value={String(stats.queries ?? 0)} />
-        <Metric icon={<Bookmark size={18} />} label="收藏" value={String(stats.favorites ?? 0)} />
-        <Metric icon={<Gauge size={18} />} label="API" value={health?.ok ? `${health.latencyMs}ms` : "异常"} />
+        <Metric
+          icon={<UserRound size={18} />}
+          label="用户"
+          value={String(stats.users ?? 0)}
+        />
+        <Metric
+          icon={<Activity size={18} />}
+          label="查询"
+          value={String(stats.queries ?? 0)}
+        />
+        <Metric
+          icon={<Bookmark size={18} />}
+          label="收藏"
+          value={String(stats.favorites ?? 0)}
+        />
+        <Metric
+          icon={<Gauge size={18} />}
+          label="API"
+          value={health?.ok ? `${health.latencyMs}ms` : "异常"}
+        />
       </div>
       <div className="settings-panel">
         <div>
@@ -759,39 +753,32 @@ function AdminView({ user }: { user: SafeUserDto | null }) {
           默认展示截图预览
         </label>
       </div>
-      <ListPanel
-        title="用户"
-        empty="暂无用户"
-        items={users.map((item) => ({
-          id: item.id,
-          title: item.email,
-          meta: `${item.role} · ${formatDate(item.createdAt)}`,
-          status: item.role
-        }))}
-      />
-      <ListPanel
-        title="最近查询"
-        empty="暂无查询"
-        items={queries.slice(0, 20).map((item) => ({
-          id: String(item.id),
-          title: String(item.name || item.info_hash || item.infoHash || "-"),
-          meta: `${String(item.email || item.actor_key || item.actorKey || "-")} · ${String(item.source || "-")}`,
-          status: String(item.status || "-"),
-          magnetLink:
-            typeof item.magnetLink === "string" ? item.magnetLink : undefined
-        }))}
-      />
-      <ListPanel
-        title="用户建议"
-        icon={<MessageSquarePlus size={18} />}
-        empty="暂无建议"
-        items={suggestions.map((item) => ({
-          id: item.id,
-          title: item.content,
-          meta: `${item.email || item.actorKey} · ${formatDate(item.createdAt)}`,
-          status: "suggestion"
-        }))}
-      />
+      <div className="admin-content">
+        <div className="admin-side">
+          <ListPanel
+            title="用户"
+            empty="暂无用户"
+            items={users.map((item) => ({
+              id: item.id,
+              title: item.email,
+              meta: `${item.role} · ${formatDate(item.createdAt)}`,
+              status: item.role
+            }))}
+          />
+          <ListPanel
+            title="用户建议"
+            icon={<MessageSquarePlus size={18} />}
+            empty="暂无建议"
+            items={suggestions.map((item) => ({
+              id: item.id,
+              title: item.content,
+              meta: `用户名：${item.username || item.email || "游客"} · ${formatDate(item.createdAt)}`,
+              status: "suggestion"
+            }))}
+          />
+        </div>
+        <RecentQueries user={user} />
+      </div>
     </section>
   );
 }
@@ -882,7 +869,11 @@ function Gate({ title }: { title: string }) {
   );
 }
 
-function Metric(props: { icon?: React.ReactNode; label: string; value: string }) {
+function Metric(props: {
+  icon?: React.ReactNode;
+  label: string;
+  value: string;
+}) {
   return (
     <div className="metric">
       {props.icon ? <span className="metric-icon">{props.icon}</span> : null}
@@ -922,18 +913,4 @@ function formatScore(value: number | null | undefined): string {
 function shortHash(hash: string): string {
   if (hash.length <= 12) return hash;
   return `${hash.slice(0, 6)}…${hash.slice(-4)}`;
-}
-
-function errorMessage(error: unknown): string {
-  if (error instanceof ApiError) {
-    if (error.message === "UNAUTHENTICATED") return "请先登录";
-    if (error.message === "AUTH_INVALID") return "邮箱或密码不正确";
-    if (error.message === "MAGNET_INVALID") return "磁力链接格式不正确";
-    if (error.message === "RATE_LIMITED") return "查询过于频繁，请稍后再试";
-    if (error.message === "WHATSLINK_UNAVAILABLE") return "上游查询暂时不可用";
-    if (error.message === "MAGNET_NOT_FOUND") return "还没有这条资源的记录";
-    if (error.message === "API_UNAVAILABLE") return "后端接口未就绪，请重启服务";
-    return error.message;
-  }
-  return "请求失败";
 }

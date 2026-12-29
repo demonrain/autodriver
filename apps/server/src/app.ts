@@ -1,6 +1,6 @@
 import { cors } from "hono/cors";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
-import { Hono } from "hono";
+import { Hono, type Context, type Handler, type MiddlewareHandler } from "hono";
 import { serveStatic } from "@hono/node-server/serve-static";
 import type Database from "better-sqlite3";
 import { and, desc, eq, gt } from "drizzle-orm";
@@ -14,6 +14,7 @@ import {
   parseMagnetLink,
   suggestionCreateSchema,
   type LeaderboardItemDto,
+  type AdminQueryDto,
   type MagnetMetadataDto,
   type MagnetStatus,
   type MagnetVoteValue,
@@ -109,9 +110,9 @@ export function createApp(options: AppOptions) {
     await next();
   });
 
-  const requireAuth = async (
-    c: Parameters<Parameters<typeof app.use>[1]>[0],
-    next: () => Promise<void>
+  const requireAuth: MiddlewareHandler<{ Variables: Variables }> = async (
+    c,
+    next
   ) => {
     if (!c.var.user) {
       return c.json({ error: "UNAUTHENTICATED" }, 401);
@@ -119,9 +120,9 @@ export function createApp(options: AppOptions) {
     await next();
   };
 
-  const requireAdmin = async (
-    c: Parameters<Parameters<typeof app.use>[1]>[0],
-    next: () => Promise<void>
+  const requireAdmin: MiddlewareHandler<{ Variables: Variables }> = async (
+    c,
+    next
   ) => {
     if (!c.var.user) {
       return c.json({ error: "UNAUTHENTICATED" }, 401);
@@ -169,123 +170,95 @@ export function createApp(options: AppOptions) {
     });
   });
 
-  app.post("/api/magnets/resolve", async (c) => {
-    const body = await c.req.json().catch(() => null);
-    const parsedBody = magnetResolveRequestSchema.safeParse(body);
-    if (!parsedBody.success) {
-      return c.json({ error: "REQUEST_INVALID" }, 400);
-    }
+  const resolveMagnet =
+    (recordHistory: boolean): Handler<{ Variables: Variables }> =>
+    async (c) => {
+      const body = await c.req.json().catch(() => null);
+      const parsedBody = magnetResolveRequestSchema.safeParse(body);
+      if (!parsedBody.success) {
+        return c.json({ error: "REQUEST_INVALID" }, 400);
+      }
 
-    let parsedMagnet: ReturnType<typeof parseMagnetLink>;
-    try {
-      parsedMagnet = parseMagnetLink(parsedBody.data.magnet);
-    } catch {
-      return c.json({ error: "MAGNET_INVALID" }, 400);
-    }
+      let parsedMagnet: ReturnType<typeof parseMagnetLink>;
+      try {
+        parsedMagnet = parseMagnetLink(parsedBody.data.magnet);
+      } catch {
+        return c.json({ error: "MAGNET_INVALID" }, 400);
+      }
 
-    const magnetUri = buildMagnetLink(
-      parsedMagnet.infoHash,
-      parsedMagnet.displayName
-    );
-
-    const rateLimit = checkRateLimit({
-      db,
-      buckets: rateBuckets,
-      actorKey: actorKeyForRequest(c.req.header("x-forwarded-for"), c.var.user),
-      user: c.var.user
-    });
-    if (!rateLimit.allowed) {
-      return c.json(
-        {
-          error: "RATE_LIMITED",
-          retryAfterSeconds: rateLimit.retryAfterSeconds
-        },
-        429
-      );
-    }
-
-    const now = Date.now();
-    const screenshotsEnabled = getBooleanSetting(
-      db,
-      SETTING_KEYS.screenshotsEnabled,
-      true
-    );
-    const cached = db
-      .select()
-      .from(magnetMetadata)
-      .where(eq(magnetMetadata.infoHash, parsedMagnet.infoHash))
-      .get();
-
-    if (cached && cached.expiresAt > now) {
-      recordQuery(db, {
-        user: c.var.user,
-        actorKey: rateLimit.actorKey,
-        infoHash: parsedMagnet.infoHash,
-        status: cached.status,
-        source: "cache"
-      });
-      return c.json({
-        source: "cache",
-        screenshotsEnabled,
-        data: metadataToDto(
-          db,
-          cached,
-          screenshotsEnabled,
-          c.var.user?.id,
-          rateLimit.actorKey
-        )
-      });
-    }
-
-    try {
-      const upstream = await whatslink.resolve(magnetUri);
-      const saved = upsertMetadata(db, parsedMagnet.infoHash, upstream, {
-        fallbackName: parsedMagnet.displayName
-      });
-      recordQuery(db, {
-        user: c.var.user,
-        actorKey: rateLimit.actorKey,
-        infoHash: parsedMagnet.infoHash,
-        status: saved.status,
-        source: "upstream"
-      });
-      return c.json({
-        source: "upstream",
-        screenshotsEnabled,
-        data: metadataToDto(
-          db,
-          saved,
-          screenshotsEnabled,
-          c.var.user?.id,
-          rateLimit.actorKey
-        )
-      });
-    } catch (error) {
-      const saved = upsertMetadata(
-        db,
+      const magnetUri = buildMagnetLink(
         parsedMagnet.infoHash,
-        {
-          status: "error",
-          type: "ERROR",
-          fileType: "",
-          name: parsedMagnet.displayName ?? "",
-          size: 0,
-          count: 0,
-          screenshots: [],
-          error: error instanceof Error ? error.message : "WHATSLINK_ERROR"
-        },
-        { fallbackName: parsedMagnet.displayName }
+        parsedMagnet.displayName
       );
-      recordQuery(db, {
-        user: c.var.user,
-        actorKey: rateLimit.actorKey,
-        infoHash: parsedMagnet.infoHash,
-        status: "error",
-        source: "error"
+
+      const rateLimit = checkRateLimit({
+        db,
+        buckets: rateBuckets,
+        actorKey: actorKeyForRequest(
+          c.req.header("x-forwarded-for"),
+          c.var.user
+        ),
+        user: c.var.user
       });
-      return c.json(
-        {
-          error: "WHATSLINK_UNAVAILABLE",
+      if (!rateLimit.allowed) {
+        return c.json(
+          {
+            error: "RATE_LIMITED",
+            retryAfterSeconds: rateLimit.retryAfterSeconds
+          },
+          429
+        );
+      }
+
+      const now = Date.now();
+      const screenshotsEnabled = getBooleanSetting(
+        db,
+        SETTING_KEYS.screenshotsEnabled,
+        true
+      );
+      const cached = db
+        .select()
+        .from(magnetMetadata)
+        .where(eq(magnetMetadata.infoHash, parsedMagnet.infoHash))
+        .get();
+
+      if (cached && cached.expiresAt > now) {
+        if (recordHistory)
+          recordQuery(db, {
+            user: c.var.user,
+            actorKey: rateLimit.actorKey,
+            infoHash: parsedMagnet.infoHash,
+            status: cached.status,
+            source: "cache"
+          });
+        return c.json({
+          source: "cache",
+          screenshotsEnabled,
+          data: metadataToDto(
+            db,
+            cached,
+            screenshotsEnabled,
+            c.var.user?.id,
+            rateLimit.actorKey
+          )
+        });
+      }
+
+      try {
+        const upstream = await whatslink.resolve(magnetUri);
+        const saved = upsertMetadata(db, parsedMagnet.infoHash, upstream, {
+          fallbackName: parsedMagnet.displayName
+        });
+        if (recordHistory)
+          recordQuery(db, {
+            user: c.var.user,
+            actorKey: rateLimit.actorKey,
+            infoHash: parsedMagnet.infoHash,
+            status: saved.status,
+            source: "upstream"
+          });
+        return c.json({
+          source: "upstream",
           screenshotsEnabled,
           data: metadataToDto(
             db,
@@ -294,11 +267,49 @@ export function createApp(options: AppOptions) {
             c.var.user?.id,
             rateLimit.actorKey
           )
-        },
-        502
-      );
-    }
-  });
+        });
+      } catch (error) {
+        const saved = upsertMetadata(
+          db,
+          parsedMagnet.infoHash,
+          {
+            status: "error",
+            type: "ERROR",
+            fileType: "",
+            name: parsedMagnet.displayName ?? "",
+            size: 0,
+            count: 0,
+            screenshots: [],
+            error: error instanceof Error ? error.message : "WHATSLINK_ERROR"
+          },
+          { fallbackName: parsedMagnet.displayName }
+        );
+        if (recordHistory)
+          recordQuery(db, {
+            user: c.var.user,
+            actorKey: rateLimit.actorKey,
+            infoHash: parsedMagnet.infoHash,
+            status: "error",
+            source: "error"
+          });
+        return c.json(
+          {
+            error: "WHATSLINK_UNAVAILABLE",
+            screenshotsEnabled,
+            data: metadataToDto(
+              db,
+              saved,
+              screenshotsEnabled,
+              c.var.user?.id,
+              rateLimit.actorKey
+            )
+          },
+          502
+        );
+      }
+    };
+
+  app.post("/api/magnets/resolve", resolveMagnet(true));
 
   // Independent path so it never collides with /api/magnets/:hash.
   app.get("/api/leaderboard", (c) => {
@@ -479,7 +490,11 @@ export function createApp(options: AppOptions) {
     }
 
     const email = parsed.data.email.trim().toLowerCase();
-    const existing = db.select().from(users).where(eq(users.email, email)).get();
+    const existing = db
+      .select()
+      .from(users)
+      .where(eq(users.email, email))
+      .get();
     if (existing) {
       return c.json({ error: "EMAIL_EXISTS" }, 409);
     }
@@ -506,7 +521,10 @@ export function createApp(options: AppOptions) {
 
     const email = parsed.data.email.trim().toLowerCase();
     const user = db.select().from(users).where(eq(users.email, email)).get();
-    if (!user || !(await verifyPasswordHash(user.passwordHash, parsed.data.password))) {
+    if (
+      !user ||
+      !(await verifyPasswordHash(user.passwordHash, parsed.data.password))
+    ) {
       return c.json({ error: "AUTH_INVALID" }, 401);
     }
 
@@ -556,11 +574,13 @@ export function createApp(options: AppOptions) {
         LIMIT 50
       `
       )
-      .all(user.id) as Array<MagnetMetadataRecord & {
+      .all(user.id) as Array<
+      MagnetMetadataRecord & {
         queriedAt: number;
         source: string;
         eventStatus: MagnetStatus;
-      }>;
+      }
+    >;
 
     return c.json({
       items: rows
@@ -657,7 +677,9 @@ export function createApp(options: AppOptions) {
     }
 
     db.delete(favorites)
-      .where(and(eq(favorites.userId, user.id), eq(favorites.infoHash, infoHash)))
+      .where(
+        and(eq(favorites.userId, user.id), eq(favorites.infoHash, infoHash))
+      )
       .run();
 
     return c.json({ ok: true });
@@ -692,6 +714,7 @@ export function createApp(options: AppOptions) {
           id,
           content: parsed.data.content,
           email: c.var.user?.email ?? null,
+          username: c.var.user?.email ?? null,
           actorKey,
           createdAt
         } satisfies SuggestionDto
@@ -702,40 +725,55 @@ export function createApp(options: AppOptions) {
 
   app.use("/api/admin/*", requireAdmin);
 
+  // Only authenticated admins can inspect a link without adding query history.
+  app.post("/api/admin/magnets/resolve", resolveMagnet(false));
+
   app.get("/api/admin/users", (c) => {
     const rows = db.select().from(users).orderBy(desc(users.createdAt)).all();
     return c.json({ items: rows.map(safeUser) });
   });
 
   app.get("/api/admin/queries", (c) => {
+    const parsePositiveInt = (value: string | undefined, fallback: number) => {
+      if (!value || !/^\d+$/.test(value)) return fallback;
+      const number = Number(value);
+      return Number.isSafeInteger(number) && number > 0 ? number : fallback;
+    };
+    const pageSize = Math.min(
+      parsePositiveInt(c.req.query("pageSize"), 20),
+      100
+    );
+    const { total } = sqlite
+      .prepare("SELECT COUNT(*) AS total FROM query_events")
+      .get() as { total: number };
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const page = Math.min(parsePositiveInt(c.req.query("page"), 1), totalPages);
     const rows = sqlite
       .prepare(
         `
-        SELECT qe.*, mm.name, mm.size, u.email
+        SELECT qe.id, qe.info_hash AS infoHash, qe.actor_key AS actorKey,
+               qe.source, qe.status, qe.created_at AS queriedAt,
+               mm.name, mm.size, u.email AS username
         FROM query_events qe
         LEFT JOIN magnet_metadata mm ON mm.info_hash = qe.info_hash
         LEFT JOIN users u ON u.id = qe.user_id
-        ORDER BY qe.created_at DESC
-        LIMIT 100
+        ORDER BY qe.created_at DESC, qe.rowid DESC
+        LIMIT ? OFFSET ?
       `
       )
-      .all() as Array<{
-      id: string;
-      info_hash: string;
-      name: string | null;
-      email: string | null;
-      actor_key: string;
-      source: string;
-      status: string;
-      created_at: number;
-      size: number | null;
-    }>;
+      .all(pageSize, (page - 1) * pageSize) as Array<
+      Omit<AdminQueryDto, "magnetLink">
+    >;
 
     return c.json({
       items: rows.map((row) => ({
         ...row,
-        magnetLink: buildMagnetLink(row.info_hash, row.name ?? undefined)
-      }))
+        magnetLink: buildMagnetLink(row.infoHash, row.name ?? undefined)
+      })),
+      page,
+      pageSize,
+      total,
+      totalPages
     });
   });
 
@@ -744,7 +782,7 @@ export function createApp(options: AppOptions) {
       .prepare(
         `
         SELECT s.id, s.content, s.actor_key as actorKey, s.created_at as createdAt,
-               u.email as email
+               u.email as email, u.email as username
         FROM suggestions s
         LEFT JOIN users u ON u.id = s.user_id
         ORDER BY s.created_at DESC
@@ -868,7 +906,9 @@ function loadUserFromSession(
   const row = db
     .select()
     .from(sessions)
-    .where(and(eq(sessions.tokenHash, tokenHash), gt(sessions.expiresAt, Date.now())))
+    .where(
+      and(eq(sessions.tokenHash, tokenHash), gt(sessions.expiresAt, Date.now()))
+    )
     .get();
   if (!row || !constantTimeEqual(row.tokenHash, tokenHash)) return null;
 
@@ -891,7 +931,7 @@ function createSession(db: AppDatabase, secret: string, userId: string) {
 }
 
 function writeSessionCookie(
-  c: Parameters<Parameters<ReturnType<typeof createApp>["post"]>[1]>[0],
+  c: Context<{ Variables: Variables }>,
   token: string,
   appOrigin: string
 ): void {
@@ -970,7 +1010,12 @@ function metadataToDto(
     ? db
         .select()
         .from(favorites)
-        .where(and(eq(favorites.userId, userId), eq(favorites.infoHash, row.infoHash)))
+        .where(
+          and(
+            eq(favorites.userId, userId),
+            eq(favorites.infoHash, row.infoHash)
+          )
+        )
         .get()
     : null;
 
@@ -1025,11 +1070,16 @@ function getMyVote(
     .select()
     .from(magnetVotes)
     .where(
-      and(eq(magnetVotes.infoHash, infoHash), eq(magnetVotes.actorKey, actorKey))
+      and(
+        eq(magnetVotes.infoHash, infoHash),
+        eq(magnetVotes.actorKey, actorKey)
+      )
     )
     .get();
   if (!row) return null;
-  return row.vote === 1 || row.vote === -1 ? (row.vote as MagnetVoteValue) : null;
+  return row.vote === 1 || row.vote === -1
+    ? (row.vote as MagnetVoteValue)
+    : null;
 }
 
 function parseScreenshots(value: string): ScreenshotPreview[] {
@@ -1088,11 +1138,13 @@ function checkRateLimit(options: {
   buckets: Map<string, RateBucket>;
   actorKey: string;
   user: SafeUserDto | null;
-}): { allowed: true; actorKey: string } | {
-  allowed: false;
-  actorKey: string;
-  retryAfterSeconds: number;
-} {
+}):
+  | { allowed: true; actorKey: string }
+  | {
+      allowed: false;
+      actorKey: string;
+      retryAfterSeconds: number;
+    } {
   const now = Date.now();
   const windowMs = 60 * 60 * 1000;
   const limit = options.user

@@ -1,5 +1,27 @@
 import { describe, expect, it } from "vitest";
-import { normalizeInfoHash, parseMagnetLink } from "./magnet";
+import { normalizeInfoHash, parseMagnetLink, parseBatchInput } from "./magnet";
+
+describe("batch input", () => {
+  it("deduplicates normalized hashes across URI, hex and base32 forms", () => {
+    const hash = "a".repeat(40);
+    const parsed = parseBatchInput(
+      ` ${hash.toUpperCase()} \r\nmagnet:?xt=urn:btih:${hash}&dn=duplicate\n\n${"V".repeat(32)}`
+    );
+    expect(parsed.magnets).toEqual([
+      `magnet:?xt=urn:btih:${hash}`,
+      `magnet:?xt=urn:btih:${normalizeInfoHash("V".repeat(32))}`
+    ]);
+    expect(parsed.duplicateCount).toBe(1);
+    expect(parsed.invalidLines).toEqual([]);
+  });
+  it("reports original line numbers for invalid entries", () => {
+    const parsed = parseBatchInput(
+      `\ninvalid\n${"b".repeat(40)}\nhttps://example.com`
+    );
+    expect(parsed.invalidLines).toEqual([2, 4]);
+    expect(parsed.magnets).toHaveLength(1);
+  });
+});
 
 describe("magnet helpers", () => {
   it("extracts lowercase btih hash and display name from a magnet link", () => {
@@ -18,9 +40,7 @@ describe("magnet helpers", () => {
   });
 
   it("accepts bare hex info-hash as magnet input", () => {
-    const parsed = parseMagnetLink(
-      "709314680ed7fdec766e5d11441295d2e01a9251"
-    );
+    const parsed = parseMagnetLink("709314680ed7fdec766e5d11441295d2e01a9251");
     expect(parsed.infoHash).toBe("709314680ed7fdec766e5d11441295d2e01a9251");
   });
 

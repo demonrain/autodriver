@@ -1,9 +1,10 @@
 {
   "extends": "./tsconfig.base.json",
-  "files": [],
-  "references": [
-    { "path": "./packages/shared" },
-    { "path": "./apps/server" },
-    { "path": "./apps/web" }
-  ]
+  "compilerOptions": {
+    "noEmit": true,
+    "isolatedModules": false,
+    "jsx": "react-jsx",
+    "types": ["node", "vite/client", "vitest/globals"]
+  },
+  "include": ["apps/*/src/**/*", "packages/*/src/**/*"]
 }

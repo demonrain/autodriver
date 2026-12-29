@@ -66,6 +66,7 @@ function normalizeWhatslinkResponse(
         ? raw.count
         : 0,
     screenshots: normalizeScreenshots(raw.screenshots),
+    score: 0,
     fetchedAt: now,
     expiresAt: now + (status === "ok" ? 7 * 24 * 60 * 60 * 1000 : 10 * 60 * 1000)
   };

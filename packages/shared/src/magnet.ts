@@ -99,3 +99,28 @@ function base32ToHex(value: string): string {
 
   return hex.toLowerCase();
 }
+
+export const BATCH_LIMIT = 20;
+
+/** One link/hash per nonempty line; deduplicate by normalized info hash. */
+export function parseBatchInput(value: string) {
+  const magnets: string[] = [];
+  const invalidLines: number[] = [];
+  const seen = new Set<string>();
+  let duplicateCount = 0;
+  value.split(/\r?\n/).forEach((line, index) => {
+    if (!line.trim()) return;
+    try {
+      const parsed = parseMagnetLink(line);
+      if (seen.has(parsed.infoHash)) {
+        duplicateCount += 1;
+        return;
+      }
+      seen.add(parsed.infoHash);
+      magnets.push(buildMagnetLink(parsed.infoHash, parsed.displayName));
+    } catch {
+      invalidLines.push(index + 1);
+    }
+  });
+  return { magnets, invalidLines, duplicateCount };
+}
