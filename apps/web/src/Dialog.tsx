@@ -26,6 +26,7 @@ export function Dialog(props: {
       aria-label={props.title}
       onCancel={(event) => {
         event.preventDefault();
+        event.stopPropagation();
         props.onClose();
       }}
       onClick={(event) => {

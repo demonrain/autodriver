@@ -389,6 +389,28 @@ describe("app API", () => {
     );
   });
 
+  it("lets only admins delete the selected suggestion and returns 404 when it is missing", async () => {
+    const { cookie, user } = await account();
+    for (const id of ["delete-me", "keep-me"]) {
+      sqlite.prepare("INSERT INTO suggestions(id,user_id,actor_key,content,created_at) VALUES (?,?,?, ?,1)")
+        .run(id, user.id, `user:${user.id}`, `Feedback ${id}`);
+    }
+    const path = "/api/admin/suggestions/delete-me";
+    expect((await app.request(path, { method: "DELETE" })).status).toBe(401);
+    expect((await app.request(path, { method: "DELETE", headers: { cookie } })).status).toBe(403);
+    expect(sqlite.prepare("SELECT COUNT(*) AS total FROM suggestions").get()).toEqual({ total: 2 });
+    sqlite.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(user.id);
+    const deleted = await app.request(path, { method: "DELETE", headers: { cookie } });
+    expect(deleted.status).toBe(200);
+    expect(await deleted.json()).toEqual({ ok: true });
+    const listed = await (await app.request("/api/admin/suggestions", { headers: { cookie } })).json();
+    expect(listed.items.map((item: { id: string }) => item.id)).toEqual(["keep-me"]);
+    const missing = await app.request(path, { method: "DELETE", headers: { cookie } });
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({ error: "SUGGESTION_NOT_FOUND" });
+    expect(sqlite.prepare("SELECT COUNT(*) AS total FROM users").get()).toEqual({ total: 1 });
+  });
+
   it("lets guests resolve a magnet and caches the result", async () => {
     const first = await app.request("/api/magnets/resolve", {
       method: "POST",

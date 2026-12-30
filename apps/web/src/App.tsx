@@ -2,7 +2,6 @@ import {
   Activity,
   Bookmark,
   Clock3,
-  Copy,
   Database,
   Gauge,
   LogOut,
@@ -17,7 +16,6 @@ import { useEffect, useState } from "react";
 import type {
   LeaderboardItemDto,
   SafeUserDto,
-  SuggestionDto,
 } from "../../../packages/shared/src";
 import { api } from "./api";
 import { errorMessage } from "./resolve";
@@ -27,6 +25,7 @@ import { Dialog } from "./Dialog";
 import { ReviewDialog } from "./ReviewDialog";
 import { ResourceList } from "./ResourceList";
 import { AdminUsers } from "./AdminUsers";
+import { AdminSuggestions } from "./AdminSuggestions";
 
 type View = "search" | "library" | "admin";
 
@@ -164,7 +163,7 @@ function SearchView(props: {
             <Sparkles size={14} /> 磁力资源，一眼看清
           </span>
           <h1>
-            <span>先偷看一眼，</span>
+            <span>先验一下牌，</span>
             <span>再决定要不要下</span>
           </h1>
           <p>
@@ -480,7 +479,6 @@ function AdminView({ user }: { user: SafeUserDto | null }) {
     guestRateLimitPerHour: 30,
     userRateLimitPerHour: 120,
   });
-  const [suggestions, setSuggestions] = useState<SuggestionDto[]>([]);
   const [health, setHealth] = useState<{
     ok: boolean;
     latencyMs: number;
@@ -489,11 +487,10 @@ function AdminView({ user }: { user: SafeUserDto | null }) {
 
   useEffect(() => {
     if (user?.role !== "admin") return;
-    Promise.all([api.adminStats(), api.adminSuggestions()])
-      .then(([statsResponse, suggestionsResponse]) => {
+    api.adminStats()
+      .then((statsResponse) => {
         setStats(statsResponse.stats);
         setSettings(statsResponse.settings);
-        setSuggestions(suggestionsResponse.items);
       })
       .catch((error) => setMessage(errorMessage(error)));
     api
@@ -563,88 +560,11 @@ function AdminView({ user }: { user: SafeUserDto | null }) {
       </div>
       <div className="admin-content">
         <div className="admin-side">
-          <AdminUsers />
-          <ListPanel
-            title="用户建议"
-            icon={<MessageSquarePlus size={18} />}
-            empty="暂无建议"
-            items={suggestions.map((item) => ({
-              id: item.id,
-              title: item.content,
-              meta: `用户名：${item.username || item.email || "游客"} · ${formatDate(item.createdAt)}`,
-              status: "suggestion",
-            }))}
-          />
+          <AdminUsers user={user} />
+          <AdminSuggestions />
         </div>
         <RecentQueries user={user} />
       </div>
-    </section>
-  );
-}
-
-function ListPanel(props: {
-  title: string;
-  icon?: React.ReactNode;
-  empty: string;
-  items: Array<{
-    id: string;
-    title: string;
-    meta: string;
-    status: string;
-    magnetLink?: string;
-  }>;
-}) {
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-
-  async function copyMagnet(id: string, magnetLink: string) {
-    try {
-      await navigator.clipboard.writeText(magnetLink);
-      setCopiedId(id);
-      window.setTimeout(() => {
-        setCopiedId((current) => (current === id ? null : current));
-      }, 1600);
-    } catch {
-      // ignore
-    }
-  }
-
-  return (
-    <section className="list-panel">
-      <h2>
-        {props.icon}
-        {props.title}
-      </h2>
-      {props.items.length === 0 ? (
-        <p className="empty-text">{props.empty}</p>
-      ) : (
-        <div className="row-list">
-          {props.items.map((item) => (
-            <div className="data-row" key={item.id}>
-              <div>
-                <strong>{item.title}</strong>
-                <span>{item.meta}</span>
-                {item.magnetLink ? (
-                  <div className="leaderboard-link-row">
-                    <code className="leaderboard-link" title={item.magnetLink}>
-                      {item.magnetLink}
-                    </code>
-                    <button
-                      className="link-button copy-link-button"
-                      type="button"
-                      onClick={() => copyMagnet(item.id, item.magnetLink!)}
-                      title="复制完整磁力链接"
-                    >
-                      <Copy size={14} />
-                      {copiedId === item.id ? "已复制" : "复制"}
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-              <span className={`status-dot ${item.status}`}>{item.status}</span>
-            </div>
-          ))}
-        </div>
-      )}
     </section>
   );
 }
@@ -682,15 +602,6 @@ function formatBytes(value: number): string {
     unit += 1;
   }
   return `${size.toFixed(size >= 10 ? 1 : 2)} ${units[unit]}`;
-}
-
-function formatDate(value: number): string {
-  return new Intl.DateTimeFormat("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(new Date(value));
 }
 
 function formatScore(value: number | null | undefined): string {

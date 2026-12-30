@@ -6,7 +6,7 @@ import { PagedList } from "./PagedList";
 import { Dialog } from "./Dialog";
 import { ResourceList } from "./ResourceList";
 
-export function AdminUsers() {
+export function AdminUsers({ user }: { user: SafeUserDto }) {
   const [owner, setOwner] = useState<SafeUserDto | null>(null);
   return <>
     <PagedList title="用户" icon={<UserRound size={18} />} empty="暂无用户"
@@ -19,7 +19,7 @@ export function AdminUsers() {
         </button>
       </article>} />
     {owner ? <Dialog title="用户收藏" description={`用户名：${owner.email}`} onClose={() => setOwner(null)}>
-      <ResourceList key={owner.id} kind="favorites" owner={owner} />
+      <ResourceList key={owner.id} kind="favorites" owner={owner} viewer={user} />
     </Dialog> : null}
   </>;
 }

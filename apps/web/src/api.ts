@@ -154,6 +154,10 @@ export const api = {
     apiFetch<AdminQueriesDto>(`/api/admin/queries?${pageQuery(page, pageSize, search)}`),
   adminSuggestions: () =>
     apiFetch<{ items: SuggestionDto[] }>("/api/admin/suggestions"),
+  deleteSuggestion: (id: string) =>
+    apiFetch<{ ok: true }>(`/api/admin/suggestions/${encodeURIComponent(id)}`, {
+      method: "DELETE"
+    }),
   adminHealth: () =>
     apiFetch<{ whatslink: { ok: boolean; latencyMs: number; error?: string } }>(
       "/api/admin/health"

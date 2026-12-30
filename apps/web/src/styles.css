@@ -879,7 +879,6 @@ button svg { flex-shrink: 0; }
 .screenshot-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .screenshot-frame { position: relative; border-radius: 10px; }
 .screenshot-frame img { object-fit: contain; }
-.frame-caption { position: absolute; left: 0; right: 0; bottom: 0; display: flex; justify-content: space-between; gap: 4px; padding: 14px 8px 6px; background: linear-gradient(transparent, #0009); color: white; font: 10px ui-monospace, monospace; }
 .preview-note { margin: 10px 0 0; color: var(--muted); font-size: 11px; line-height: 1.7; }
 .loading-result { display: flex; align-items: center; justify-content: center; gap: 12px; min-height: 180px; font-size: 14px; color: var(--muted); }
 .spinner { flex-shrink: 0; display: inline-block; width: 20px; height: 20px; border: 2px solid #d6e7dd; border-top-color: var(--teal); border-radius: 50%; animation: spin .8s linear infinite; }
@@ -932,6 +931,10 @@ button svg { flex-shrink: 0; }
 .user-row > strong { font-size: 13px; line-height: 1.7; }
 .resource-meta { display: flex; flex-wrap: wrap; gap: 6px 12px; color: var(--muted); font-size: 11px; line-height: 1.8; margin: 8px 0; }
 .dialog .paged-list { padding: 0; border: 0; }
+.suggestion-row { padding: 16px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.suggestion-row > p, .suggestion-content { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.8; }
+.danger-button { color: #b63838; }
+.confirm-dialog { max-width: 520px; }
 .error-banner { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 10px; padding: 12px; border-radius: 8px; background: #fdf0ed; color: #a44035; font-size: 13px; line-height: 1.7; }
 .dialog { border: 1px solid var(--border); border-radius: 20px; padding: 0; width: min(860px, calc(100% - 40px)); max-height: calc(100dvh - 48px); color: var(--text); background: white; box-shadow: 0 24px 100px #08251e40; overscroll-behavior: contain; }
 .dialog::backdrop { background: #122b2480; backdrop-filter: blur(5px); }

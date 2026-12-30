@@ -744,6 +744,17 @@ export function createApp(options: AppOptions) {
     return c.json({ items: rows });
   });
 
+  app.delete("/api/admin/suggestions/:id", (c) => {
+    const result = db
+      .delete(suggestions)
+      .where(eq(suggestions.id, c.req.param("id")))
+      .run();
+    if (result.changes === 0) {
+      return c.json({ error: "SUGGESTION_NOT_FOUND" }, 404);
+    }
+    return c.json({ ok: true });
+  });
+
   app.get("/api/admin/stats", (c) => {
     const row = sqlite
       .prepare(

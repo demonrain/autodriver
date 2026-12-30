@@ -15,6 +15,7 @@ import { InspectionForm } from "./InspectionForm";
 import { RecentQueries } from "./RecentQueries";
 import { ResourceList } from "./ResourceList";
 import { AdminUsers } from "./AdminUsers";
+import { AdminSuggestions } from "./AdminSuggestions";
 import { PreviewGallery } from "./PreviewGallery";
 import type {
   AdminQueriesDto,
@@ -111,7 +112,7 @@ describe("App", () => {
   it("uses one input for single and batch inspections without mode tabs", async () => {
     render(<App />);
     expect(screen.getAllByText("窝要验牌").length).toBeGreaterThan(0);
-    expect(screen.getByRole("heading", { name: /先偷看一眼/ })).toBeVisible();
+    expect(screen.getByRole("heading", { name: /先验一下牌/ })).toBeVisible();
     const input = screen.getByLabelText(/磁力链接 \/ Hash/);
     expect(input).toBeVisible();
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
@@ -394,7 +395,7 @@ describe("searchable paginated lists", () => {
       page, pageSize, total: 31, totalPages: 2, user: admin,
       items: [{ id: hash, favoritedAt: 1700000000000, magnetLink: `magnet:?xt=urn:btih:${hash}`, data: { ...resolution.data, name: search || `Favorite ${page}` } }]
     }));
-    render(<AdminUsers />);
+    render(<AdminUsers user={admin} />);
     await screen.findByText("member1@example.com");
     fireEvent.click(screen.getByRole("button", { name: "下一页" }));
     await screen.findByText("member2@example.com");
@@ -404,6 +405,17 @@ describe("searchable paginated lists", () => {
     expect(within(dialog).getByText("用户名：member2@example.com")).toBeVisible();
     await within(dialog).findByText("Favorite 1");
     expect(favorites).toHaveBeenLastCalledWith("user-2", 1, 20, "");
+    expect(within(dialog).queryByRole("button", { name: "复制链接" })).not.toBeInTheDocument();
+    const recheck = vi.spyOn(api, "adminResolveMagnet").mockResolvedValue(resolution);
+    const regular = vi.spyOn(api, "resolveMagnet");
+    fireEvent.click(within(dialog).getByRole("button", { name: "一键验牌" }));
+    const review = screen.getByRole("dialog", { name: "一键验牌" });
+    expect(await within(review).findByText("Example resource")).toBeVisible();
+    expect(recheck).toHaveBeenCalledWith(`magnet:?xt=urn:btih:${hash}`);
+    expect(regular).not.toHaveBeenCalled();
+    fireEvent(review, new Event("cancel", { bubbles: true, cancelable: true }));
+    expect(screen.queryByRole("dialog", { name: "一键验牌" })).not.toBeInTheDocument();
+    expect(dialog).toBeVisible();
     fireEvent.click(within(dialog).getByRole("button", { name: "下一页" }));
     await within(dialog).findByText("Favorite 2");
     fireEvent.change(within(dialog).getByRole("searchbox"), { target: { value: "Match" } });
@@ -425,6 +437,38 @@ describe("searchable paginated lists", () => {
     fireEvent.click(screen.getByRole("button", { name: "搜索" }));
     await screen.findByText("Resource page 1");
     expect(queries).toHaveBeenLastCalledWith(1, 20, "member");
+  });
+});
+
+describe("admin suggestion deletion", () => {
+  it("requires confirmation, keeps feedback on failure and removes only the selected item after retry", async () => {
+    vi.spyOn(api, "adminSuggestions").mockResolvedValue({ items: ["one", "two"].map((id) => ({
+      id, content: `Feedback ${id}`, username: "writer@example.com", email: "writer@example.com",
+      actorKey: "user:writer", createdAt: 1700000000000
+    })) });
+    const remove = vi.spyOn(api, "deleteSuggestion")
+      .mockRejectedValueOnce(new Error("network"))
+      .mockResolvedValue({ ok: true });
+    render(<AdminSuggestions />);
+    await screen.findByText("Feedback one");
+    const firstRow = screen.getByText("Feedback one").closest("article")!;
+    fireEvent.click(within(firstRow).getByRole("button", { name: "删除这条建议" }));
+    expect(remove).not.toHaveBeenCalled();
+    let dialog = screen.getByRole("dialog", { name: "删除建议" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByText("Feedback one")).toBeVisible();
+    fireEvent.click(within(firstRow).getByRole("button", { name: "删除这条建议" }));
+    dialog = screen.getByRole("dialog", { name: "删除建议" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "确认删除" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("请求失败，请稍后重试");
+    expect(within(firstRow).getByText("Feedback one")).toBeVisible();
+    fireEvent.click(within(dialog).getByRole("button", { name: "确认删除" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(remove).toHaveBeenNthCalledWith(1, "one");
+    expect(remove).toHaveBeenNthCalledWith(2, "one");
+    expect(screen.queryByText("Feedback one")).not.toBeInTheDocument();
+    expect(screen.getByText("Feedback two")).toBeVisible();
   });
 });
 

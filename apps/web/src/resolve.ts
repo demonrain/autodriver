@@ -59,6 +59,7 @@ export function errorMessage(error: unknown): string {
       MAGNET_NOT_FOUND: "还没有这条资源的记录",
       API_UNAVAILABLE: "后端接口暂时不可用",
       USER_NOT_FOUND: "用户不存在",
+      SUGGESTION_NOT_FOUND: "这条建议已被删除，请刷新列表",
       FORBIDDEN: "需要管理员权限"
     };
     return messages[error.message] ?? error.message;

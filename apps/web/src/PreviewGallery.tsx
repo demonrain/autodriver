@@ -64,10 +64,6 @@ export function PreviewGallery({
               alt={`预览帧 ${index + 1}`}
               loading="lazy"
             />
-            <span className="frame-caption">
-              {String(index + 1).padStart(2, "0")}{" "}
-              <span>{formatTime(item.time)}</span>
-            </span>
           </button>
         ))}
       </div>
