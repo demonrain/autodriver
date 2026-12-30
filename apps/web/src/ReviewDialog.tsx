@@ -7,10 +7,14 @@ import { resolveLink, errorMessage, type Resolution } from "./resolve";
 export function ReviewDialog({
   magnet,
   user,
+  mode = "admin",
+  onScoreChanged,
   onClose
 }: {
   magnet: string;
   user: SafeUserDto;
+  mode?: "admin" | "review";
+  onScoreChanged?: () => void;
   onClose: () => void;
 }) {
   const [resolution, setResolution] = useState<Resolution | null>(null);
@@ -21,7 +25,8 @@ export function ReviewDialog({
     let cancelled = false;
     setBusy(true);
     setError("");
-    resolveLink(magnet, true)
+    setResolution(null);
+    resolveLink(magnet, mode)
       .then((data) => {
         if (!cancelled) setResolution(data);
       })
@@ -34,11 +39,11 @@ export function ReviewDialog({
     return () => {
       cancelled = true;
     };
-  }, [magnet, attempt]);
+  }, [magnet, mode, attempt]);
   return (
     <Dialog
-      title="一键验牌"
-      description="管理员快速查看，不计入最近查询和个人查询历史。"
+      title={mode === "admin" ? "一键验牌" : "让我康康"}
+      description="快速查看资源与预览，不计入最近查询和个人查询历史。"
       onClose={onClose}
     >
       <code className="review-link">{magnet}</code>
@@ -69,7 +74,7 @@ export function ReviewDialog({
           onResultChange={(data) => {
             if (data) setResolution({ ...resolution, data });
           }}
-          onScoreChanged={() => undefined}
+          onScoreChanged={onScoreChanged ?? (() => undefined)}
         />
       ) : null}
     </Dialog>

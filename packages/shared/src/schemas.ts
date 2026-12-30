@@ -89,10 +89,26 @@ export type AdminQueryDto = {
   magnetLink: string;
 };
 
-export type AdminQueriesDto = {
-  items: AdminQueryDto[];
+export type PageDto<T> = {
+  items: T[];
   page: number;
   pageSize: number;
   total: number;
   totalPages: number;
 };
+
+export type AdminQueriesDto = PageDto<AdminQueryDto>;
+export type HistoryItemDto = {
+  id: string;
+  queriedAt: number;
+  source: string;
+  magnetLink: string;
+  data: MagnetMetadataDto;
+};
+export type FavoriteItemDto = {
+  id: string;
+  favoritedAt: number;
+  magnetLink: string;
+  data: MagnetMetadataDto;
+};
+export type AdminUserDto = SafeUserDto & { favoriteCount: number };

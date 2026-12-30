@@ -10,13 +10,15 @@ export type Resolution = {
 
 export async function resolveLink(
   magnet: string,
-  admin = false
+  mode: "query" | "admin" | "review" = "query"
 ): Promise<Resolution> {
   let screenshotsEnabled = true;
   try {
-    const response = await (admin
+    const response = await (mode === "admin"
       ? api.adminResolveMagnet(magnet)
-      : api.resolveMagnet(magnet));
+      : mode === "review"
+        ? api.reviewMagnet(magnet)
+        : api.resolveMagnet(magnet));
     screenshotsEnabled = response.screenshotsEnabled;
     if (response.data.status !== "error") return response;
     throw new ApiError("WHATSLINK_UNAVAILABLE", 502, response);
@@ -56,6 +58,7 @@ export function errorMessage(error: unknown): string {
       WHATSLINK_UNAVAILABLE: "上游查询暂时不可用，请稍后重试",
       MAGNET_NOT_FOUND: "还没有这条资源的记录",
       API_UNAVAILABLE: "后端接口暂时不可用",
+      USER_NOT_FOUND: "用户不存在",
       FORBIDDEN: "需要管理员权限"
     };
     return messages[error.message] ?? error.message;

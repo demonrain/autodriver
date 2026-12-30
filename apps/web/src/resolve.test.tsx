@@ -27,7 +27,7 @@ describe("shared resolver", () => {
       expiresAt: 1,
       screenshots: [{ time: 0, screenshot: "https://example.com/frame" }]
     });
-    const result = await resolveLink("a".repeat(40), true);
+    const result = await resolveLink("a".repeat(40), "admin");
     expect(result.source).toBe("client");
     expect(result.screenshotsEnabled).toBe(false);
     expect(result.data.screenshots).toEqual([]);

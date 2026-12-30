@@ -13,6 +13,8 @@ import App from "./App";
 import { api, ApiError } from "./api";
 import { InspectionForm } from "./InspectionForm";
 import { RecentQueries } from "./RecentQueries";
+import { ResourceList } from "./ResourceList";
+import { AdminUsers } from "./AdminUsers";
 import { PreviewGallery } from "./PreviewGallery";
 import type {
   AdminQueriesDto,
@@ -121,7 +123,7 @@ describe("App", () => {
     await waitFor(() => expect(api.leaderboard).toHaveBeenCalled());
   });
 
-  it("prompts guests to register or log in instead of copying a leaderboard link", async () => {
+  it("prompts guests to register or log in when opening a leaderboard resource", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
@@ -142,13 +144,14 @@ describe("App", () => {
       ],
     });
     render(<App />);
-    fireEvent.click(await screen.findByRole("button", { name: "复制链接" }));
+    fireEvent.click(await screen.findByRole("button", { name: "让我康康" }));
     const dialog = screen.getByRole("dialog", { name: "欢迎回来" });
     expect(
       within(dialog).getByText(
-        "注册或登录后，即可复制排行榜中的完整磁力链接。",
+        "注册或登录后，即可查看排行榜中的资源详情与预览。",
       ),
     ).toBeVisible();
+    expect(screen.queryByText("注册 / 登录解锁完整链接")).not.toBeInTheDocument();
     expect(writeText).not.toHaveBeenCalled();
     expect(document.body.textContent).not.toContain("magnet:?xt=");
     fireEvent.click(
@@ -157,7 +160,7 @@ describe("App", () => {
     expect(screen.getByRole("dialog", { name: "创建账号" })).toBeVisible();
   });
 
-  it("copies the full leaderboard link for signed-in users", async () => {
+  it("opens a history-free review for signed-in users", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
@@ -180,11 +183,15 @@ describe("App", () => {
       ],
     });
     render(<App />);
-    await screen.findByText("已登录：可查看并复制完整磁力链接");
-    fireEvent.click(screen.getByRole("button", { name: "复制链接" }));
-    await screen.findByRole("button", { name: "已复制" });
-    expect(writeText).toHaveBeenCalledWith(`magnet:?xt=urn:btih:${hash}`);
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    const regular = vi.spyOn(api, "resolveMagnet");
+    const recheck = vi.spyOn(api, "reviewMagnet").mockResolvedValue(resolution);
+    fireEvent.click(await screen.findByRole("button", { name: "让我康康" }));
+    const dialog = await screen.findByRole("dialog", { name: "让我康康" });
+    expect(await within(dialog).findByText("Example resource")).toBeVisible();
+    expect(recheck).toHaveBeenCalledWith(`magnet:?xt=urn:btih:${hash}`);
+    expect(regular).not.toHaveBeenCalled();
+    expect(writeText).not.toHaveBeenCalled();
+
   });
 
   it("shows the suggestion author account in admin", async () => {
@@ -197,7 +204,7 @@ describe("App", () => {
         userRateLimitPerHour: 120,
       },
     });
-    vi.spyOn(api, "adminUsers").mockResolvedValue({ items: [] });
+    vi.spyOn(api, "adminUsers").mockResolvedValue({ items: [], page: 1, pageSize: 20, total: 0, totalPages: 1 });
     vi.spyOn(api, "adminHealth").mockResolvedValue({
       whatslink: { ok: true, latencyMs: 20 },
     });
@@ -344,7 +351,7 @@ describe("recent queries", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "下一页" }));
     expect(await screen.findByText("Resource page 2")).toBeVisible();
-    expect(queries).toHaveBeenLastCalledWith(2, 20);
+    expect(queries).toHaveBeenLastCalledWith(2, 20, "");
     expect(screen.queryByText("Resource page 1")).not.toBeInTheDocument();
     expect(screen.getByText("用户名：游客")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "一键验牌" }));
@@ -355,6 +362,69 @@ describe("recent queries", () => {
     expect(queries).toHaveBeenCalledTimes(2);
     fireEvent.click(within(dialog).getByRole("button", { name: "关闭对话框" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+});
+
+describe("searchable paginated lists", () => {
+  it.each(["history", "favorites"] as const)("paginates %s independently and resets to page one when searching", async (kind) => {
+    const load = vi.spyOn(api, kind).mockImplementation(async (page = 1, pageSize = 20, search = "") => ({
+      page, pageSize, total: 21, totalPages: 2,
+      items: [{ id: `${kind}-${page}`, queriedAt: 1700000000000, source: "cache", favoritedAt: 1700000000000,
+        magnetLink: `magnet:?xt=urn:btih:${hash}`, data: { ...resolution.data, name: search || `Page ${page}` } }]
+    }));
+    render(<ResourceList kind={kind} />);
+    await screen.findByText("Page 1");
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    await screen.findByText("Page 2");
+    expect(load).toHaveBeenLastCalledWith(2, 20, "");
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Alpha" } });
+    fireEvent.click(screen.getByRole("button", { name: "搜索" }));
+    await screen.findByText("Alpha");
+    expect(load).toHaveBeenLastCalledWith(1, 20, "Alpha");
+    fireEvent.change(screen.getByLabelText("每页记录数"), { target: { value: "10" } });
+    await waitFor(() => expect(load).toHaveBeenLastCalledWith(1, 10, "Alpha"));
+  });
+
+  it("opens the selected user's favorites in a searchable paginated admin dialog", async () => {
+    const users = vi.spyOn(api, "adminUsers").mockImplementation(async (page = 1, pageSize = 20) => ({
+      page, pageSize, total: 21, totalPages: 2,
+      items: [{ ...admin, id: `user-${page}`, email: `member${page}@example.com`, favoriteCount: 31 }]
+    }));
+    const favorites = vi.spyOn(api, "adminUserFavorites").mockImplementation(async (_id, page = 1, pageSize = 20, search = "") => ({
+      page, pageSize, total: 31, totalPages: 2, user: admin,
+      items: [{ id: hash, favoritedAt: 1700000000000, magnetLink: `magnet:?xt=urn:btih:${hash}`, data: { ...resolution.data, name: search || `Favorite ${page}` } }]
+    }));
+    render(<AdminUsers />);
+    await screen.findByText("member1@example.com");
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    await screen.findByText("member2@example.com");
+    expect(users).toHaveBeenLastCalledWith(2, 20, "");
+    fireEvent.click(screen.getByRole("button", { name: "查看收藏（31）" }));
+    const dialog = screen.getByRole("dialog", { name: "用户收藏" });
+    expect(within(dialog).getByText("用户名：member2@example.com")).toBeVisible();
+    await within(dialog).findByText("Favorite 1");
+    expect(favorites).toHaveBeenLastCalledWith("user-2", 1, 20, "");
+    fireEvent.click(within(dialog).getByRole("button", { name: "下一页" }));
+    await within(dialog).findByText("Favorite 2");
+    fireEvent.change(within(dialog).getByRole("searchbox"), { target: { value: "Match" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "搜索" }));
+    await within(dialog).findByText("Match");
+    expect(favorites).toHaveBeenLastCalledWith("user-2", 1, 20, "Match");
+    fireEvent.click(within(dialog).getByRole("button", { name: "关闭对话框" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByText("member2@example.com")).toBeVisible();
+  });
+
+  it("resets recent queries to the first page and submits the search term", async () => {
+    const queries = vi.spyOn(api, "adminQueries").mockImplementation(async (page = 1) => queryPage(page));
+    render(<RecentQueries user={admin} />);
+    await screen.findByText("Resource page 1");
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    await screen.findByText("Resource page 2");
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "member" } });
+    fireEvent.click(screen.getByRole("button", { name: "搜索" }));
+    await screen.findByText("Resource page 1");
+    expect(queries).toHaveBeenLastCalledWith(1, 20, "member");
   });
 });
 

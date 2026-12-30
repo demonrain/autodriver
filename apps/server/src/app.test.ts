@@ -163,10 +163,10 @@ describe("app API", () => {
     expect(client.resolve).not.toHaveBeenCalled();
   });
 
-  it.each(["upstream", "cache", "failure"])(
-    "does not record admin rechecks on %s",
-    async (scenario) => {
-      const { cookie } = await account(true);
+  it.each(["admin", "me"].flatMap((scope) => ["upstream", "cache", "failure"].map((scenario) => [scope, scenario])))(
+    "does not record %s rechecks on %s",
+    async (scope, scenario) => {
+      const { cookie } = await account(scope === "admin");
       if (scenario === "cache") {
         await app.request("/api/magnets/resolve", {
           method: "POST",
@@ -181,7 +181,7 @@ describe("app API", () => {
       const before = sqlite
         .prepare("SELECT COUNT(*) AS count FROM query_events")
         .get();
-      const response = await app.request("/api/admin/magnets/resolve", {
+      const response = await app.request(`/api/${scope}/magnets/resolve`, {
         method: "POST",
         headers: { "content-type": "application/json", cookie },
         body: JSON.stringify({ magnet })
@@ -196,6 +196,94 @@ describe("app API", () => {
       expect((await history.json()).items).toHaveLength(0);
     }
   );
+
+  it("requires login for leaderboard rechecks and shares the normal query quota", async () => {
+    const options = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ magnet }) };
+    expect((await app.request("/api/me/magnets/resolve", options)).status).toBe(401);
+    const { cookie } = await account();
+    const { SETTING_KEYS, setSetting } = await import("./settings");
+    setSetting(createDatabase(sqlite), SETTING_KEYS.userRateLimitPerHour, "1");
+    expect((await app.request("/api/me/magnets/resolve", { ...options, headers: { ...options.headers, cookie } })).status).toBe(200);
+    expect((await app.request("/api/magnets/resolve", { ...options, headers: { ...options.headers, cookie } })).status).toBe(429);
+    expect(sqlite.prepare("SELECT COUNT(*) AS total FROM query_events").get()).toEqual({ total: 0 });
+  });
+
+  function seedLibrary(userId: string, count = 65) {
+    const metadata = sqlite.prepare("INSERT INTO magnet_metadata (info_hash,status,name,fetched_at,expires_at,updated_at) VALUES (?,'ok',?,1,9999999999999,1)");
+    const query = sqlite.prepare("INSERT INTO query_events (id,user_id,actor_key,info_hash,status,source,created_at) VALUES (?,?,?,?,'ok','cache',1700000000000)");
+    const favorite = sqlite.prepare("INSERT INTO favorites (user_id,info_hash,created_at) VALUES (?,?,1700000000000)");
+    for (let i = 0; i < count; i++) {
+      const hash = i.toString(16).padStart(40, "0");
+      metadata.run(hash, i === 0 ? "literal%_resource" : `${i % 2 ? "Beta" : "Alpha"} resource ${i}`);
+      query.run(`fixture-${i}`, userId, `user:${userId}`, hash);
+      favorite.run(userId, hash);
+    }
+  }
+
+  it.each(["history", "favorites"])("paginates and searches all personal %s with stable order and user isolation", async (kind) => {
+    const { cookie, user } = await account();
+    seedLibrary(user.id);
+    sqlite.prepare("INSERT INTO users (id,email,password_hash,role,created_at) VALUES ('other','other@test.local','unused','user',1)").run();
+    sqlite.prepare("INSERT INTO favorites VALUES ('other',?,1)").run("0".repeat(40));
+    sqlite.prepare("INSERT INTO query_events VALUES ('other','other','user:other',?,'ok','cache',1)").run("0".repeat(40));
+    const get = async (query: string) => (await app.request(`/api/me/${kind}?${query}`, { headers: { cookie } })).json();
+    const first = await get("pageSize=50");
+    const last = await get("pageSize=50&page=2");
+    expect(first).toMatchObject({ page: 1, total: 65, totalPages: 2, pageSize: 50 });
+    expect(first.items).toHaveLength(50);
+    expect(last.items).toHaveLength(15);
+    expect(first.items[0].data.infoHash).toBe((64).toString(16).padStart(40, "0"));
+    expect(new Set([...first.items, ...last.items].map((item: { id: string }) => item.id)).size).toBe(65);
+    expect(await get("search=alpha&pageSize=10&page=2")).toMatchObject({ total: 32, totalPages: 4, page: 2 });
+    const literal = await get(`search=${encodeURIComponent("%_")}`);
+    expect(literal.total).toBe(1);
+    expect(literal.items[0].data.name).toBe("literal%_resource");
+    expect((await get(`search=${(64).toString(16).padStart(40, "0")}`)).total).toBe(1);
+    expect(await get("search=absent&page=999")).toMatchObject({ items: [], total: 0, page: 1, totalPages: 1 });
+    expect(await get("page=-1&pageSize=invalid")).toMatchObject({ page: 1, pageSize: 20 });
+    expect(await get("page=999&pageSize=999999")).toMatchObject({ page: 1, pageSize: 100 });
+  });
+
+  it("paginates safe admin user records and restricts each user's searchable favorites to admins", async () => {
+    const { cookie, user } = await account();
+    seedLibrary(user.id);
+    const path = `/api/admin/users/${user.id}/favorites`;
+    for (const endpoint of ["/api/admin/users", path]) {
+      expect((await app.request(endpoint)).status).toBe(401);
+      expect((await app.request(endpoint, { headers: { cookie } })).status).toBe(403);
+    }
+    sqlite.prepare("UPDATE users SET role = 'admin' WHERE id = ?").run(user.id);
+    const insert = sqlite.prepare("INSERT INTO users (id,email,password_hash,role,created_at) VALUES (?,?,'never-return-this','user',1700000000000)");
+    for (let i = 0; i < 25; i++) insert.run(`u${i}`, `fixture${i}@test.local`);
+    const request = async (url: string) => (await app.request(url, { headers: { cookie } })).json();
+    const usersPage = await request("/api/admin/users?pageSize=10&page=2");
+    expect(usersPage).toMatchObject({ total: 26, page: 2, totalPages: 3 });
+    expect(usersPage.items).toHaveLength(10);
+    expect(usersPage.items[0].id).toBe("u15");
+    expect(JSON.stringify(usersPage)).not.toContain("password");
+    const member = await request(`/api/admin/users?search=${encodeURIComponent(user.email)}`);
+    expect(member.total).toBe(1);
+    expect(member.items[0].favoriteCount).toBe(65);
+    const favoritesPage = await request(`${path}?search=alpha&pageSize=10&page=2`);
+    expect(favoritesPage).toMatchObject({ total: 32, page: 2, totalPages: 4, user: { id: user.id } });
+    expect(favoritesPage.items).toHaveLength(10);
+    expect(JSON.stringify(favoritesPage)).not.toContain("password");
+    expect(await request("/api/admin/users/u0/favorites")).toMatchObject({ total: 0, items: [] });
+    expect((await app.request("/api/admin/users/missing/favorites", { headers: { cookie } })).status).toBe(404);
+  });
+
+  it("searches recent queries by resource name, hash, username and guest with filtered totals", async () => {
+    const { cookie, user } = await account(true);
+    seedLibrary(user.id);
+    sqlite.prepare("INSERT INTO query_events VALUES ('guest',NULL,'guest:test',?,'error','error',2)").run("f".repeat(40));
+    const get = async (search: string) => (await app.request(`/api/admin/queries?pageSize=10&search=${encodeURIComponent(search)}`, { headers: { cookie } })).json();
+    expect(await get("alpha")).toMatchObject({ total: 32, totalPages: 4 });
+    expect(await get(user.email)).toMatchObject({ total: 65, totalPages: 7 });
+    expect(await get("游客")).toMatchObject({ total: 1, items: [expect.objectContaining({ id: "guest" })] });
+    expect(await get("f".repeat(40))).toMatchObject({ total: 1 });
+    expect(await get("%_")).toMatchObject({ total: 1 });
+    expect(await get("' OR 1=1 --")).toMatchObject({ total: 0, items: [] });
+  });
 
   it("paginates all queries with usernames, exact timestamps and a stable order", async () => {
     const { cookie, user } = await account(true);

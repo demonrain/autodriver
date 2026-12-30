@@ -5,7 +5,6 @@ import {
   Copy,
   Database,
   Gauge,
-  History,
   LogOut,
   Sparkles,
   MessageSquarePlus,
@@ -17,7 +16,6 @@ import {
 import { useEffect, useState } from "react";
 import type {
   LeaderboardItemDto,
-  MagnetMetadataDto,
   SafeUserDto,
   SuggestionDto,
 } from "../../../packages/shared/src";
@@ -26,6 +24,9 @@ import { errorMessage } from "./resolve";
 import { InspectionForm } from "./InspectionForm";
 import { RecentQueries } from "./RecentQueries";
 import { Dialog } from "./Dialog";
+import { ReviewDialog } from "./ReviewDialog";
+import { ResourceList } from "./ResourceList";
+import { AdminUsers } from "./AdminUsers";
 
 type View = "search" | "library" | "admin";
 
@@ -46,7 +47,7 @@ export default function App() {
   }, []);
 
   function requestAuth() {
-    setAuthPrompt("注册或登录后，即可复制排行榜中的完整磁力链接。");
+    setAuthPrompt("注册或登录后，即可查看排行榜中的资源详情与预览。");
     setAuthOpen(true);
   }
 
@@ -268,10 +269,12 @@ function LeaderboardPanel(props: {
   onRequestAuth: () => void;
 }) {
   const [items, setItems] = useState<LeaderboardItemDto[]>([]);
-  const [linksVisible, setLinksVisible] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [copiedHash, setCopiedHash] = useState<string | null>(null);
+  const [magnet, setMagnet] = useState<string | null>(null);
+  const [scoreTick, setScoreTick] = useState(0);
+
+  useEffect(() => setMagnet(null), [props.user?.id]);
 
   useEffect(() => {
     let cancelled = false;
@@ -281,14 +284,12 @@ function LeaderboardPanel(props: {
       .then((response) => {
         if (!cancelled) {
           setItems(Array.isArray(response.items) ? response.items : []);
-          setLinksVisible(Boolean(response.linksVisible));
           setError("");
         }
       })
       .catch((err) => {
         if (!cancelled) {
           setItems([]);
-          setLinksVisible(false);
           setError(errorMessage(err));
         }
       })
@@ -298,30 +299,9 @@ function LeaderboardPanel(props: {
     return () => {
       cancelled = true;
     };
-  }, [props.refreshKey, props.user?.id]);
+  }, [props.refreshKey, props.user?.id, scoreTick]);
 
   const list = Array.isArray(items) ? items : [];
-  const canSeeLinks = Boolean(props.user) && linksVisible;
-
-  async function copyMagnet(item: LeaderboardItemDto) {
-    if (!props.user) {
-      props.onRequestAuth();
-      return;
-    }
-    if (!item.magnetLink) return;
-    try {
-      await navigator.clipboard.writeText(item.magnetLink);
-      setCopiedHash(item.infoHash);
-      window.setTimeout(() => {
-        setCopiedHash((current) =>
-          current === item.infoHash ? null : current,
-        );
-      }, 1600);
-    } catch {
-      setError("复制失败，请手动选择链接");
-    }
-  }
-
   return (
     <div className="leaderboard-panel">
       <div className="leaderboard-head">
@@ -330,13 +310,6 @@ function LeaderboardPanel(props: {
           <strong>验牌排行榜</strong>
           <span>按社区反馈分数排序</span>
         </div>
-      </div>
-      <div
-        className={`leaderboard-hint ${canSeeLinks ? "unlocked" : "locked"}`}
-      >
-        {canSeeLinks
-          ? "已登录：可查看并复制完整磁力链接"
-          : "点击复制链接，注册或登录后即可使用"}
       </div>
       {loading ? <p className="empty-text">加载排行榜…</p> : null}
       {!loading && error ? <p className="inline-status">{error}</p> : null}
@@ -358,28 +331,17 @@ function LeaderboardPanel(props: {
                   {formatBytes(item.size)} · {item.voteCount} 票
                 </span>
                 <div className="leaderboard-link-row">
-                  {canSeeLinks && item.magnetLink ? (
-                    <code className="leaderboard-link" title={item.magnetLink}>
-                      {item.magnetLink}
-                    </code>
-                  ) : (
-                    <span className="leaderboard-locked-link">
-                      注册 / 登录解锁完整链接
-                    </span>
-                  )}
                   <button
-                    className="link-button copy-link-button"
+                    className="link-button"
                     type="button"
-                    onClick={() => copyMagnet(item)}
-                    title={
-                      props.user
-                        ? "复制完整磁力链接"
-                        : "注册或登录后复制完整磁力链接"
-                    }
+                    onClick={() => {
+                      if (!props.user) props.onRequestAuth();
+                      else if (item.magnetLink) setMagnet(item.magnetLink);
+                    }}
                     disabled={Boolean(props.user) && !item.magnetLink}
                   >
-                    <Copy size={14} />
-                    {copiedHash === item.infoHash ? "已复制" : "复制链接"}
+                    <Search size={14} />
+                    让我康康
                   </button>
                 </div>
               </div>
@@ -394,6 +356,9 @@ function LeaderboardPanel(props: {
           ))}
         </ol>
       ) : null}
+      {magnet && props.user ? <ReviewDialog magnet={magnet} user={props.user} mode="review"
+        onScoreChanged={() => setScoreTick((value) => value + 1)}
+        onClose={() => setMagnet(null)} /> : null}
     </div>
   );
 }
@@ -500,61 +465,11 @@ function AuthBox({
 }
 
 function LibraryView({ user }: { user: SafeUserDto | null }) {
-  const [history, setHistory] = useState<
-    Array<{
-      queriedAt: number;
-      source: string;
-      magnetLink: string;
-      data: MagnetMetadataDto;
-    }>
-  >([]);
-  const [favorites, setFavorites] = useState<
-    Array<{ favoritedAt: number; data: MagnetMetadataDto }>
-  >([]);
-  const [message, setMessage] = useState("");
-
-  useEffect(() => {
-    if (!user) return;
-    Promise.all([api.history(), api.favorites()])
-      .then(([historyResponse, favoritesResponse]) => {
-        setHistory(historyResponse.items);
-        setFavorites(favoritesResponse.items);
-      })
-      .catch((error) => setMessage(errorMessage(error)));
-  }, [user]);
-
-  if (!user) {
-    return <Gate title="登录后查看历史与收藏" />;
-  }
-
-  return (
-    <section className="two-column">
-      <ListPanel
-        title="查询历史"
-        icon={<History size={18} />}
-        empty="还没有查询记录"
-        items={history.map((item) => ({
-          id: `${item.queriedAt}-${item.data.infoHash}`,
-          title: item.data.name || item.data.infoHash,
-          meta: `${formatDate(item.queriedAt)} · ${item.source} · ${formatScore(item.data.score)} 分`,
-          status: item.data.status,
-          magnetLink: item.magnetLink,
-        }))}
-      />
-      <ListPanel
-        title="收藏"
-        icon={<Bookmark size={18} />}
-        empty="还没有收藏"
-        items={favorites.map((item) => ({
-          id: `${item.favoritedAt}-${item.data.infoHash}`,
-          title: item.data.name || item.data.infoHash,
-          meta: `${formatDate(item.favoritedAt)} · ${formatBytes(item.data.size)} · ${formatScore(item.data.score)} 分`,
-          status: item.data.status,
-        }))}
-      />
-      {message ? <p className="inline-status">{message}</p> : null}
-    </section>
-  );
+  if (!user) return <Gate title="登录后查看历史与收藏" />;
+  return <section className="two-column" key={user.id}>
+    <ResourceList kind="history" />
+    <ResourceList kind="favorites" />
+  </section>;
 }
 
 function AdminView({ user }: { user: SafeUserDto | null }) {
@@ -565,7 +480,6 @@ function AdminView({ user }: { user: SafeUserDto | null }) {
     guestRateLimitPerHour: 30,
     userRateLimitPerHour: 120,
   });
-  const [users, setUsers] = useState<SafeUserDto[]>([]);
   const [suggestions, setSuggestions] = useState<SuggestionDto[]>([]);
   const [health, setHealth] = useState<{
     ok: boolean;
@@ -575,11 +489,10 @@ function AdminView({ user }: { user: SafeUserDto | null }) {
 
   useEffect(() => {
     if (user?.role !== "admin") return;
-    Promise.all([api.adminStats(), api.adminUsers(), api.adminSuggestions()])
-      .then(([statsResponse, usersResponse, suggestionsResponse]) => {
+    Promise.all([api.adminStats(), api.adminSuggestions()])
+      .then(([statsResponse, suggestionsResponse]) => {
         setStats(statsResponse.stats);
         setSettings(statsResponse.settings);
-        setUsers(usersResponse.items);
         setSuggestions(suggestionsResponse.items);
       })
       .catch((error) => setMessage(errorMessage(error)));
@@ -650,16 +563,7 @@ function AdminView({ user }: { user: SafeUserDto | null }) {
       </div>
       <div className="admin-content">
         <div className="admin-side">
-          <ListPanel
-            title="用户"
-            empty="暂无用户"
-            items={users.map((item) => ({
-              id: item.id,
-              title: item.email,
-              meta: `${item.role} · ${formatDate(item.createdAt)}`,
-              status: item.role,
-            }))}
-          />
+          <AdminUsers />
           <ListPanel
             title="用户建议"
             icon={<MessageSquarePlus size={18} />}

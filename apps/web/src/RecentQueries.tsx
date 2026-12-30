@@ -1,7 +1,5 @@
 import { useEffect, useState } from "react";
 import {
-  ChevronLeft,
-  ChevronRight,
   Clock3,
   RefreshCw,
   Search,
@@ -14,8 +12,10 @@ import type {
 import { api } from "./api";
 import { errorMessage } from "./resolve";
 import { ReviewDialog } from "./ReviewDialog";
+import { Pagination, SearchForm } from "./PagedList";
 
 export function RecentQueries({ user }: { user: SafeUserDto }) {
+  const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [refresh, setRefresh] = useState(0);
@@ -29,7 +29,7 @@ export function RecentQueries({ user }: { user: SafeUserDto }) {
     setBusy(true);
     setError("");
     api
-      .adminQueries(page, pageSize)
+      .adminQueries(page, pageSize, search)
       .then((response) => {
         if (!cancelled) {
           setData(response);
@@ -45,7 +45,7 @@ export function RecentQueries({ user }: { user: SafeUserDto }) {
     return () => {
       cancelled = true;
     };
-  }, [page, pageSize, refresh]);
+  }, [page, pageSize, search, refresh]);
   return (
     <section className="list-panel recent-queries">
       <div className="panel-heading">
@@ -63,6 +63,9 @@ export function RecentQueries({ user }: { user: SafeUserDto }) {
         </button>
       </div>
       <p className="panel-description">查看用户查询，直接打开弹窗验牌。</p>
+      <SearchForm label="搜索最近查询" placeholder="搜索资源名称、Hash 或用户名" onSearch={(term) => {
+        setSearch(term); setPage(1); setRefresh((value) => value + 1);
+      }} />
       {error ? (
         <p className="error-banner" role="alert">
           {error}
@@ -80,10 +83,10 @@ export function RecentQueries({ user }: { user: SafeUserDto }) {
         </p>
       ) : null}
       {!busy && !error && data?.items.length === 0 ? (
-        <p className="empty-text">暂无查询</p>
+        <p className="empty-text">{search ? "没有找到匹配结果" : "暂无查询"}</p>
       ) : null}
       <div className="row-list" aria-busy={busy}>
-        {!error &&
+        {!busy && !error &&
           data?.items.map((item) => (
             <article className="query-row" key={item.id}>
               <div className="query-row-title">
@@ -139,50 +142,8 @@ export function RecentQueries({ user }: { user: SafeUserDto }) {
             </article>
           ))}
       </div>
-      <div className="pagination">
-        <label>
-          每页{" "}
-          <select
-            aria-label="每页记录数"
-            value={pageSize}
-            disabled={busy}
-            onChange={(event) => {
-              setPageSize(Number(event.target.value));
-              setPage(1);
-            }}
-          >
-            {[10, 20, 50].map((size) => (
-              <option key={size} value={size}>
-                {size} 条
-              </option>
-            ))}
-          </select>
-        </label>
-        <span aria-live="polite">
-          共 {data?.total ?? 0} 条 · 第 {data?.page ?? 1} /{" "}
-          {data?.totalPages ?? 1} 页
-        </span>
-        <div className="pagination-buttons">
-          <button
-            className="icon-button"
-            aria-label="上一页"
-            disabled={busy || error !== "" || !data || data.page <= 1}
-            onClick={() => setPage((value) => value - 1)}
-          >
-            <ChevronLeft size={18} />
-          </button>
-          <button
-            className="icon-button"
-            aria-label="下一页"
-            disabled={
-              busy || error !== "" || !data || data.page >= data.totalPages
-            }
-            onClick={() => setPage((value) => value + 1)}
-          >
-            <ChevronRight size={18} />
-          </button>
-        </div>
-      </div>
+      <Pagination data={data} busy={busy} error={error} pageSize={pageSize} onPage={setPage}
+        onPageSize={(size) => { setPageSize(size); setPage(1); }} />
       {magnet ? (
         <ReviewDialog
           magnet={magnet}

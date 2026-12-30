@@ -3,7 +3,7 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { Hono, type Context, type Handler, type MiddlewareHandler } from "hono";
 import { serveStatic } from "@hono/node-server/serve-static";
 import type Database from "better-sqlite3";
-import { and, desc, eq, gt } from "drizzle-orm";
+import { and, eq, gt } from "drizzle-orm";
 import {
   adminSettingsPatchSchema,
   authRequestSchema,
@@ -552,97 +552,43 @@ export function createApp(options: AppOptions) {
 
   app.use("/api/me/*", requireAuth);
 
-  app.get("/api/me/history", (c) => {
-    const user = c.var.user!;
-    const rows = sqlite
-      .prepare(
-        `
-        SELECT qe.created_at as queriedAt, qe.source, qe.status as eventStatus,
-               mm.info_hash as infoHash,
-               mm.status,
-               mm.type,
-               mm.file_type as fileType,
-               mm.name,
-               mm.size,
-               mm.count,
-               mm.screenshots_json as screenshotsJson,
-               mm.error,
-               mm.fetched_at as fetchedAt,
-               mm.expires_at as expiresAt,
-               mm.updated_at as updatedAt
-        FROM query_events qe
-        LEFT JOIN magnet_metadata mm ON mm.info_hash = qe.info_hash
-        WHERE qe.user_id = ?
-        ORDER BY qe.created_at DESC
-        LIMIT 50
-      `
-      )
-      .all(user.id) as Array<
-      MagnetMetadataRecord & {
-        queriedAt: number;
-        source: string;
-        eventStatus: MagnetStatus;
-      }
+  // Signed-in leaderboard inspections share quotas but never create query events.
+  app.post("/api/me/magnets/resolve", resolveMagnet(false));
+
+  function libraryPage(c: Context<{ Variables: Variables }>, userId: string, kind: "history" | "favorites") {
+    const history = kind === "history";
+    const alias = history ? "qe" : "f";
+    const search = searchFilter(c, ["mm.name", "mm.info_hash"]);
+    const from = `FROM ${history ? "query_events qe" : "favorites f"}
+      JOIN magnet_metadata mm ON mm.info_hash = ${alias}.info_hash
+      WHERE ${alias}.user_id = ? ${search.sql}`;
+    const params = [userId, ...search.params];
+    const pagination = pageFor(c, sqlite, from, params);
+    const rows = sqlite.prepare(`
+      SELECT ${history ? "qe.id, qe.source," : ""} ${alias}.created_at AS recordedAt,
+             mm.info_hash AS infoHash, mm.status, mm.type, mm.file_type AS fileType,
+             mm.name, mm.size, mm.count, mm.screenshots_json AS screenshotsJson,
+             mm.error, mm.fetched_at AS fetchedAt, mm.expires_at AS expiresAt,
+             mm.updated_at AS updatedAt
+      ${from} ORDER BY ${alias}.created_at DESC, ${alias}.rowid DESC
+      LIMIT ? OFFSET ?
+    `).all(...params, pagination.pageSize, (pagination.page - 1) * pagination.pageSize) as Array<
+      MagnetMetadataRecord & { id?: string; source?: string; recordedAt: number }
     >;
-
-    return c.json({
-      items: rows
-        .filter((row) => row.infoHash)
-        .map((row) => ({
-          queriedAt: row.queriedAt,
-          source: row.source,
-          magnetLink: buildMagnetLink(row.infoHash, row.name),
-          data: metadataToDto(
-            db,
-            row,
-            getBooleanSetting(db, SETTING_KEYS.screenshotsEnabled, true),
-            user.id,
-            `user:${user.id}`
-          )
-        }))
-    });
-  });
-
-  app.get("/api/me/favorites", (c) => {
-    const user = c.var.user!;
-    const rows = sqlite
-      .prepare(
-        `
-        SELECT f.created_at as favoritedAt,
-               mm.info_hash as infoHash,
-               mm.status,
-               mm.type,
-               mm.file_type as fileType,
-               mm.name,
-               mm.size,
-               mm.count,
-               mm.screenshots_json as screenshotsJson,
-               mm.error,
-               mm.fetched_at as fetchedAt,
-               mm.expires_at as expiresAt,
-               mm.updated_at as updatedAt
-        FROM favorites f
-        JOIN magnet_metadata mm ON mm.info_hash = f.info_hash
-        WHERE f.user_id = ?
-        ORDER BY f.created_at DESC
-        LIMIT 50
-      `
-      )
-      .all(user.id) as Array<MagnetMetadataRecord & { favoritedAt: number }>;
-
-    return c.json({
+    const screenshotsEnabled = getBooleanSetting(db, SETTING_KEYS.screenshotsEnabled, true);
+    return {
+      ...pagination,
       items: rows.map((row) => ({
-        favoritedAt: row.favoritedAt,
-        data: metadataToDto(
-          db,
-          row,
-          getBooleanSetting(db, SETTING_KEYS.screenshotsEnabled, true),
-          user.id,
-          `user:${user.id}`
-        )
+        id: history ? row.id! : row.infoHash,
+        ...(history ? { queriedAt: row.recordedAt, source: row.source! } : { favoritedAt: row.recordedAt }),
+        magnetLink: buildMagnetLink(row.infoHash, row.name),
+        data: metadataToDto(db, row, screenshotsEnabled, c.var.user!.id, `user:${c.var.user!.id}`)
       }))
-    });
-  });
+    };
+  }
+
+  app.get("/api/me/history", (c) => c.json(libraryPage(c, c.var.user!.id, "history")));
+  app.get("/api/me/favorites", (c) => c.json(libraryPage(c, c.var.user!.id, "favorites")));
 
   app.post("/api/me/favorites/:hash", (c) => {
     const user = c.var.user!;
@@ -728,43 +674,47 @@ export function createApp(options: AppOptions) {
 
   app.use("/api/admin/*", requireAdmin);
 
-  // Only authenticated admins can inspect a link without adding query history.
+  // Admin inspection remains restricted to administrators.
   app.post("/api/admin/magnets/resolve", resolveMagnet(false));
 
   app.get("/api/admin/users", (c) => {
-    const rows = db.select().from(users).orderBy(desc(users.createdAt)).all();
-    return c.json({ items: rows.map(safeUser) });
+    const search = searchFilter(c, ["u.email"]);
+    const from = `FROM users u WHERE 1=1 ${search.sql}`;
+    const pagination = pageFor(c, sqlite, from, search.params);
+    const rows = sqlite.prepare(`
+      SELECT u.id, u.email, u.role, u.created_at AS createdAt,
+        (SELECT COUNT(*) FROM favorites f WHERE f.user_id = u.id) AS favoriteCount
+      ${from} ORDER BY u.created_at DESC, u.rowid DESC LIMIT ? OFFSET ?
+    `).all(...search.params, pagination.pageSize, (pagination.page - 1) * pagination.pageSize);
+    return c.json({ ...pagination, items: rows });
+  });
+
+  app.get("/api/admin/users/:id/favorites", (c) => {
+    const target = db.select().from(users).where(eq(users.id, c.req.param("id"))).get();
+    if (!target) return c.json({ error: "USER_NOT_FOUND" }, 404);
+    return c.json({ ...libraryPage(c, target.id, "favorites"), user: safeUser(target) });
   });
 
   app.get("/api/admin/queries", (c) => {
-    const parsePositiveInt = (value: string | undefined, fallback: number) => {
-      if (!value || !/^\d+$/.test(value)) return fallback;
-      const number = Number(value);
-      return Number.isSafeInteger(number) && number > 0 ? number : fallback;
-    };
-    const pageSize = Math.min(
-      parsePositiveInt(c.req.query("pageSize"), 20),
-      100
-    );
-    const { total } = sqlite
-      .prepare("SELECT COUNT(*) AS total FROM query_events")
-      .get() as { total: number };
-    const totalPages = Math.max(1, Math.ceil(total / pageSize));
-    const page = Math.min(parsePositiveInt(c.req.query("page"), 1), totalPages);
+    const search = searchFilter(c, ["mm.name", "qe.info_hash", "COALESCE(u.email, '游客')"]);
+    const from = `FROM query_events qe
+        LEFT JOIN magnet_metadata mm ON mm.info_hash = qe.info_hash
+        LEFT JOIN users u ON u.id = qe.user_id
+        WHERE 1=1 ${search.sql}`;
+    const pagination = pageFor(c, sqlite, from, search.params);
+    const { page, pageSize } = pagination;
     const rows = sqlite
       .prepare(
         `
         SELECT qe.id, qe.info_hash AS infoHash, qe.actor_key AS actorKey,
                qe.source, qe.status, qe.created_at AS queriedAt,
                mm.name, mm.size, u.email AS username
-        FROM query_events qe
-        LEFT JOIN magnet_metadata mm ON mm.info_hash = qe.info_hash
-        LEFT JOIN users u ON u.id = qe.user_id
+        ${from}
         ORDER BY qe.created_at DESC, qe.rowid DESC
         LIMIT ? OFFSET ?
       `
       )
-      .all(pageSize, (page - 1) * pageSize) as Array<
+      .all(...search.params, pageSize, (page - 1) * pageSize) as Array<
       Omit<AdminQueryDto, "magnetLink">
     >;
 
@@ -773,10 +723,7 @@ export function createApp(options: AppOptions) {
         ...row,
         magnetLink: buildMagnetLink(row.infoHash, row.name ?? undefined)
       })),
-      page,
-      pageSize,
-      total,
-      totalPages
+      ...pagination
     });
   });
 
@@ -1170,4 +1117,25 @@ function checkRateLimit(options: {
 
   bucket.count += 1;
   return { allowed: true, actorKey: options.actorKey };
+}
+
+// Search terms are bound values; instr treats percent/underscore as literal text.
+function searchFilter(c: Context, columns: string[]) {
+  const term = (c.req.query("search") ?? "").trim().slice(0, 200);
+  return term
+    ? { sql: `AND (${columns.map((column) => `instr(lower(COALESCE(${column}, '')), lower(?)) > 0`).join(" OR ")})`, params: columns.map(() => term) }
+    : { sql: "", params: [] as string[] };
+}
+
+function pageFor(c: Context, sqlite: Database.Database, from: string, params: string[]) {
+  const positive = (value: string | undefined, fallback: number) => {
+    if (!value || !/^\d+$/.test(value)) return fallback;
+    const number = Number(value);
+    return Number.isSafeInteger(number) && number > 0 ? number : fallback;
+  };
+  const pageSize = Math.min(positive(c.req.query("pageSize"), 20), 100);
+  const { total } = sqlite.prepare(`SELECT COUNT(*) AS total ${from}`).get(...params) as { total: number };
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(positive(c.req.query("page"), 1), totalPages);
+  return { page, pageSize, total, totalPages };
 }

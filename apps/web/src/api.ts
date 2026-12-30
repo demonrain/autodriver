@@ -3,6 +3,10 @@ import type {
   MagnetMetadataDto,
   SafeUserDto,
   SuggestionDto,
+  PageDto,
+  HistoryItemDto,
+  FavoriteItemDto,
+  AdminUserDto,
   AdminQueriesDto
 } from "../../../packages/shared/src";
 
@@ -69,6 +73,10 @@ export type ResolveResponse = {
   data: MagnetMetadataDto;
 };
 
+function pageQuery(page: number, pageSize: number, search: string) {
+  return new URLSearchParams({ page: String(page), pageSize: String(pageSize), search }).toString();
+}
+
 export const api = {
   session: () => apiFetch<{ user: SafeUserDto | null }>("/api/auth/session"),
   health: () =>
@@ -110,19 +118,14 @@ export const api = {
     apiFetch<{ items: LeaderboardItemDto[]; linksVisible: boolean }>(
       `/api/leaderboard?limit=${limit}`
     ),
-  history: () =>
-    apiFetch<{
-      items: Array<{
-        queriedAt: number;
-        source: string;
-        magnetLink: string;
-        data: MagnetMetadataDto;
-      }>;
-    }>("/api/me/history"),
-  favorites: () =>
-    apiFetch<{
-      items: Array<{ favoritedAt: number; data: MagnetMetadataDto }>;
-    }>("/api/me/favorites"),
+  reviewMagnet: (magnet: string) =>
+    apiFetch<ResolveResponse>("/api/me/magnets/resolve", {
+      method: "POST", body: { magnet }
+    }),
+  history: (page = 1, pageSize = 20, search = "") =>
+    apiFetch<PageDto<HistoryItemDto>>(`/api/me/history?${pageQuery(page, pageSize, search)}`),
+  favorites: (page = 1, pageSize = 20, search = "") =>
+    apiFetch<PageDto<FavoriteItemDto>>(`/api/me/favorites?${pageQuery(page, pageSize, search)}`),
   addFavorite: (hash: string) =>
     apiFetch<{ ok: true }>(`/api/me/favorites/${hash}`, { method: "POST" }),
   removeFavorite: (hash: string) =>
@@ -141,11 +144,14 @@ export const api = {
         userRateLimitPerHour: number;
       };
     }>("/api/admin/stats"),
-  adminUsers: () => apiFetch<{ items: SafeUserDto[] }>("/api/admin/users"),
-  adminQueries: (page = 1, pageSize = 20) =>
-    apiFetch<AdminQueriesDto>(
-      `/api/admin/queries?page=${page}&pageSize=${pageSize}`
+  adminUsers: (page = 1, pageSize = 20, search = "") =>
+    apiFetch<PageDto<AdminUserDto>>(`/api/admin/users?${pageQuery(page, pageSize, search)}`),
+  adminUserFavorites: (userId: string, page = 1, pageSize = 20, search = "") =>
+    apiFetch<PageDto<FavoriteItemDto> & { user: SafeUserDto }>(
+      `/api/admin/users/${encodeURIComponent(userId)}/favorites?${pageQuery(page, pageSize, search)}`
     ),
+  adminQueries: (page = 1, pageSize = 20, search = "") =>
+    apiFetch<AdminQueriesDto>(`/api/admin/queries?${pageQuery(page, pageSize, search)}`),
   adminSuggestions: () =>
     apiFetch<{ items: SuggestionDto[] }>("/api/admin/suggestions"),
   adminHealth: () =>
