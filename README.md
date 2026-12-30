@@ -38,7 +38,7 @@ docker compose up --build
 - `SESSION_SECRET`：会话 token HMAC 密钥
 - `ADMIN_EMAIL` / `ADMIN_PASSWORD`：首个管理员账号
 - `WHATSLINK_BASE_URL`：默认 `https://whatslink.info`
-- `APP_ORIGIN`：前端访问源，例如 `http://localhost:3000`
+- `APP_ORIGIN`：允许的前端访问源，多个域名以逗号分隔，例如 `https://magnet.demonrain.top,https://woyaoyanpai.demonrain.top`
 - `PORT`：后端端口，默认 `3000`
 
 ## 验证
@@ -51,8 +51,10 @@ npm run build
 
 ## 验牌与后台操作
 
-- 单条验牌支持完整磁力链接、40 位十六进制 Hash 和 32 位 Base32 Hash。
+- 验牌使用同一个输入框，自动识别单条和批量，支持完整磁力链接、40 位十六进制 Hash 和 32 位 Base32 Hash。单条查询直接展示完整结果。
 - 批量验牌每行一条，每批最多 20 条。输入按 Hash 去重后逐条查询，沿用原有查询额度；可停止队列、继续未完成项或重试失败项，已成功的项目不会重复查询。
+- 排行榜在游客状态下也显示“复制链接”按钮，点击后打开登录 / 注册弹窗；登录后才从接口获取并复制完整链接。
+- 网站提供 SVG / ICO favicon、Apple 触屏图标、192 / 512 像素应用图标和 Web App Manifest。
 - 管理后台的最近查询使用服务端分页，可选择每页 10、20、50 条，显示查询账号和包含秒的完整查询时间。当前账号使用邮箱作为用户名，未登录查询显示“游客”。
 - 最近查询中的“一键验牌”打开独立弹窗，调用需要管理员权限的 `POST /api/admin/magnets/resolve`；无论缓存、上游成功还是失败，均不写入 `query_events`，也不出现在个人查询历史中。
 - 用户建议显示提交者账号；历史游客建议无法追溯到未登录的用户名，显示“游客”。
@@ -72,3 +74,9 @@ sudo docker compose up -d --no-deps autodriver
 ```
 
 上线前保存当前镜像标签和源码备份，保留外层 `.env`、`data/`、`Dockerfile` 与 `docker-compose.yml`。
+
+### 访问域名
+
+`magnet.demonrain.top` 与 `woyaoyanpai.demonrain.top` 同时提供服务，由现有 `*.demonrain.top` 泛解析指向跳板机 `45.205.27.168`，复用通配符 HTTPS 证书。跳板机 Traefik 路由配置见 `deploy/traefik/magnet-proxy.yml`，部署到 `/home/docker/traefik/config/dynamic/magnet-proxy.yml` 后自动加载。两个域名共享应用数据，登录会话随各自域名保存。
+
+目标机 `.env` 的 `APP_ORIGIN` 同时包含海外直连域名和上述两个域名，以逗号分隔。

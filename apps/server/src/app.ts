@@ -95,7 +95,10 @@ export function createApp(options: AppOptions) {
   app.use(
     "/api/*",
     cors({
-      origin: config.appOrigin,
+      origin: config.appOrigin
+        .split(",")
+        .map((origin) => origin.trim())
+        .filter(Boolean),
       credentials: true
     })
   );
@@ -855,7 +858,7 @@ export function createApp(options: AppOptions) {
   app.all("/api/*", (c) => c.json({ error: "NOT_FOUND" }, 404));
 
   if (config.staticRoot) {
-    app.use("/assets/*", serveStatic({ root: config.staticRoot }));
+    app.use("*", serveStatic({ root: config.staticRoot }));
     app.get("*", serveStatic({ root: config.staticRoot, path: "index.html" }));
   }
 
@@ -937,7 +940,7 @@ function writeSessionCookie(
 ): void {
   setCookie(c, SESSION_COOKIE, token, {
     httpOnly: true,
-    secure: appOrigin.startsWith("https://"),
+    secure: appOrigin.split(",").some((origin) => origin.trim().startsWith("https://")),
     sameSite: "Lax",
     path: "/",
     maxAge: Math.floor(SESSION_TTL_MS / 1000)

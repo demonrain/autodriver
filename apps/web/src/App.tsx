@@ -7,48 +7,33 @@ import {
   Gauge,
   History,
   LogOut,
-  Layers3,
   Sparkles,
   MessageSquarePlus,
   Search,
   Shield,
   Trophy,
-  UserRound
+  UserRound,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import type {
   LeaderboardItemDto,
   MagnetMetadataDto,
   SafeUserDto,
-  SuggestionDto
+  SuggestionDto,
 } from "../../../packages/shared/src";
-import { canonicalizeMagnetInput } from "../../../packages/shared/src";
 import { api } from "./api";
-import { resolveLink, errorMessage } from "./resolve";
-import { ResultPanel } from "./ResultPanel";
-import { BatchView } from "./BatchView";
+import { errorMessage } from "./resolve";
+import { InspectionForm } from "./InspectionForm";
 import { RecentQueries } from "./RecentQueries";
 import { Dialog } from "./Dialog";
-
-const sampleMagnet =
-  "magnet:?xt=urn:btih:7c1da06ef6898eaf9cabf879e44450417f5ae63f&dn=ROYD-327-C";
-
-const magnetPlaceholder =
-  "粘贴 magnet:?xt=urn:btih:…\n或直接输入 40 位 / 32 位 Hash";
 
 type View = "search" | "library" | "admin";
 
 export default function App() {
   const [user, setUser] = useState<SafeUserDto | null>(null);
   const [view, setView] = useState<View>("search");
-  const [magnet, setMagnet] = useState("");
-  const [result, setResult] = useState<MagnetMetadataDto | null>(null);
-  const [source, setSource] = useState<"cache" | "upstream" | "client" | null>(
-    null
-  );
-  const [screenshotsEnabled, setScreenshotsEnabled] = useState(true);
-  const [status, setStatus] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [authPrompt, setAuthPrompt] = useState("");
   const [leaderboardTick, setLeaderboardTick] = useState(0);
 
   useEffect(() => {
@@ -58,54 +43,11 @@ export default function App() {
       .catch(() => {
         setUser(null);
       });
-    api
-      .health()
-      .then((health) =>
-        setScreenshotsEnabled(health.settings.screenshotsEnabled)
-      )
-      .catch(() => undefined);
   }, []);
 
-  function normalizeMagnetField(value: string): string {
-    try {
-      return canonicalizeMagnetInput(value);
-    } catch {
-      return value.trim();
-    }
-  }
-
-  async function resolveMagnet() {
-    if (busy) return;
-    if (!magnet.trim()) {
-      setStatus("请先输入磁力链接或 Hash");
-      return;
-    }
-    let normalized: string;
-    try {
-      normalized = canonicalizeMagnetInput(magnet);
-    } catch {
-      setStatus("磁力链接或 Hash 格式不正确");
-      return;
-    }
-    setMagnet(normalized);
-    setBusy(true);
-    setStatus("");
-    setResult(null);
-    try {
-      const response = await resolveLink(normalized);
-      setScreenshotsEnabled(response.screenshotsEnabled);
-      setResult(response.data);
-      setSource(response.source);
-      setStatus(
-        response.data.status === "unknown"
-          ? "未查询到可展示的元数据"
-          : "查询完成"
-      );
-    } catch (error) {
-      setStatus(errorMessage(error));
-    } finally {
-      setBusy(false);
-    }
+  function requestAuth() {
+    setAuthPrompt("注册或登录后，即可复制排行榜中的完整磁力链接。");
+    setAuthOpen(true);
   }
 
   async function logout() {
@@ -118,8 +60,17 @@ export default function App() {
     <div className="app-shell">
       <header className="topbar">
         <button className="brand" onClick={() => setView("search")}>
-          <span className="brand-mark">窝</span>
-          <span>窝要验牌</span>
+          <img
+            className="brand-mark"
+            src="/favicon.svg"
+            alt=""
+            width="32"
+            height="32"
+          />
+          <span className="brand-copy">
+            <strong>窝要验牌</strong>
+            <small>MAGNET INSPECTOR</small>
+          </span>
         </button>
         <nav className="nav">
           <button
@@ -158,54 +109,52 @@ export default function App() {
               </button>
             </>
           ) : (
-            <AuthBox onSignedIn={setUser} />
+            <AuthBox
+              onSignedIn={setUser}
+              open={authOpen}
+              prompt={authPrompt}
+              onOpen={() => {
+                setAuthPrompt("");
+                setAuthOpen(true);
+              }}
+              onClose={() => setAuthOpen(false)}
+            />
           )}
         </div>
       </header>
 
       <main className="workspace">
-        {view === "search" ? (
+        <div hidden={view !== "search"}>
           <SearchView
-            magnet={magnet}
-            setMagnet={setMagnet}
-            onMagnetBlur={() =>
-              setMagnet((value) => normalizeMagnetField(value))
-            }
-            busy={busy}
-            status={status}
-            source={source}
-            screenshotsEnabled={screenshotsEnabled}
-            result={result}
             user={user}
             leaderboardTick={leaderboardTick}
-            onResolve={resolveMagnet}
-            onResultChange={setResult}
             onScoreChanged={() => setLeaderboardTick((value) => value + 1)}
+            onRequestAuth={requestAuth}
           />
-        ) : null}
+        </div>
         {view === "library" ? <LibraryView user={user} /> : null}
         {view === "admin" ? <AdminView user={user} /> : null}
       </main>
+      <footer className="site-footer">
+        <span>
+          <img src="/favicon.svg" alt="" width="20" height="20" /> 窝要验牌{" "}
+          <span className="footer-dot">·</span> 先看清，再下载
+        </span>
+        <span>
+          支持单条与批量查询 <span className="footer-dot">/</span> 仅缓存 Hash
+          与资源元数据
+        </span>
+      </footer>
     </div>
   );
 }
 
 function SearchView(props: {
-  magnet: string;
-  setMagnet: (value: string) => void;
-  onMagnetBlur: () => void;
-  busy: boolean;
-  status: string;
-  source: "cache" | "upstream" | "client" | null;
-  screenshotsEnabled: boolean;
-  result: MagnetMetadataDto | null;
   user: SafeUserDto | null;
   leaderboardTick: number;
-  onResolve: () => void;
-  onResultChange: (value: MagnetMetadataDto | null) => void;
   onScoreChanged: () => void;
+  onRequestAuth: () => void;
 }) {
-  const [mode, setMode] = useState<"single" | "batch">("single");
   return (
     <section className="search-grid">
       <div className="query-panel">
@@ -222,95 +171,15 @@ function SearchView(props: {
             验一验牌面；游客可直接查询，登录后可保存历史与收藏。
           </p>
         </div>
-        <div className="query-tabs" role="tablist" aria-label="验牌方式">
-          <button
-            id="single-tab"
-            role="tab"
-            aria-selected={mode === "single"}
-            aria-controls="single-panel"
-            disabled={props.busy}
-            onClick={() => setMode("single")}
-          >
-            <Search size={16} />
-            单条验牌
-          </button>
-          <button
-            id="batch-tab"
-            role="tab"
-            aria-selected={mode === "batch"}
-            aria-controls="batch-panel"
-            disabled={props.busy}
-            onClick={() => setMode("batch")}
-          >
-            <Layers3 size={16} />
-            批量验牌<span>最多 20 条</span>
-          </button>
+        <div className="product-features" aria-label="验牌功能">
+          <span>Hash 自动识别</span>
+          <span>最多 20 条批量</span>
+          <span>资源预览与评分</span>
         </div>
-        <div
-          hidden={mode !== "single"}
-          id="single-panel"
-          role="tabpanel"
-          aria-labelledby="single-tab"
-        >
-          <label className="field-label" htmlFor="magnet-input">
-            磁力链接 / Hash <span>支持 40 位或 32 位 Hash 自动补全</span>
-          </label>
-          <textarea
-            id="magnet-input"
-            disabled={props.busy}
-            spellCheck={false}
-            value={props.magnet}
-            onChange={(event) => props.setMagnet(event.target.value)}
-            onBlur={props.onMagnetBlur}
-            placeholder={magnetPlaceholder}
-          />
-          <div className="actions-row query-actions">
-            <button
-              className="primary-button"
-              disabled={props.busy || !props.magnet.trim()}
-              onClick={props.onResolve}
-            >
-              <Search size={18} />
-              {props.busy ? "验牌中" : "开始验牌"}
-            </button>
-            <button
-              className="secondary-button"
-              disabled={props.busy}
-              onClick={() => props.setMagnet(sampleMagnet)}
-            >
-              填入示例
-            </button>
-            <span className="inline-status" role="status">
-              {props.status}
-            </span>
-          </div>
-          {props.busy ? (
-            <div className="loading-result" role="status">
-              <span className="spinner" />
-              正在获取资源信息与预览…
-            </div>
-          ) : props.result ? (
-            <ResultPanel
-              key={props.result.infoHash}
-              result={props.result}
-              source={props.source}
-              screenshotsEnabled={props.screenshotsEnabled}
-              user={props.user}
-              onResultChange={props.onResultChange}
-              onScoreChanged={props.onScoreChanged}
-            />
-          ) : (
-            <EmptyResult />
-          )}
-        </div>
-        <div
-          hidden={mode !== "batch"}
-          id="batch-panel"
-          role="tabpanel"
-          aria-labelledby="batch-tab"
-        >
-          <BatchView user={props.user} onScoreChanged={props.onScoreChanged} />
-        </div>
+        <InspectionForm
+          user={props.user}
+          onScoreChanged={props.onScoreChanged}
+        />
         <SuggestionBox />
       </div>
 
@@ -318,6 +187,7 @@ function SearchView(props: {
         <LeaderboardPanel
           refreshKey={props.leaderboardTick}
           user={props.user}
+          onRequestAuth={props.onRequestAuth}
         />
         <Metric icon={<Gauge size={18} />} label="游客额度" value="30 / 小时" />
         <Metric icon={<Clock3 size={18} />} label="成功缓存" value="7 天" />
@@ -379,7 +249,7 @@ function SuggestionBox() {
       <textarea
         value={content}
         onChange={(event) => setContent(event.target.value)}
-        placeholder="例如：希望支持批量验牌、想看更多预览帧…"
+        placeholder="使用中有哪里不顺手？告诉我们你的想法…"
         maxLength={2000}
       />
       <div className="actions-row">
@@ -395,6 +265,7 @@ function SuggestionBox() {
 function LeaderboardPanel(props: {
   refreshKey: number;
   user: SafeUserDto | null;
+  onRequestAuth: () => void;
 }) {
   const [items, setItems] = useState<LeaderboardItemDto[]>([]);
   const [linksVisible, setLinksVisible] = useState(false);
@@ -433,13 +304,17 @@ function LeaderboardPanel(props: {
   const canSeeLinks = Boolean(props.user) && linksVisible;
 
   async function copyMagnet(item: LeaderboardItemDto) {
+    if (!props.user) {
+      props.onRequestAuth();
+      return;
+    }
     if (!item.magnetLink) return;
     try {
       await navigator.clipboard.writeText(item.magnetLink);
       setCopiedHash(item.infoHash);
       window.setTimeout(() => {
         setCopiedHash((current) =>
-          current === item.infoHash ? null : current
+          current === item.infoHash ? null : current,
         );
       }, 1600);
     } catch {
@@ -461,7 +336,7 @@ function LeaderboardPanel(props: {
       >
         {canSeeLinks
           ? "已登录：可查看并复制完整磁力链接"
-          : "游客仅看名称与分数；登录后可查看完整磁力链接"}
+          : "点击复制链接，注册或登录后即可使用"}
       </div>
       {loading ? <p className="empty-text">加载排行榜…</p> : null}
       {!loading && error ? <p className="inline-status">{error}</p> : null}
@@ -482,22 +357,31 @@ function LeaderboardPanel(props: {
                 <span>
                   {formatBytes(item.size)} · {item.voteCount} 票
                 </span>
-                {canSeeLinks && item.magnetLink ? (
-                  <div className="leaderboard-link-row">
+                <div className="leaderboard-link-row">
+                  {canSeeLinks && item.magnetLink ? (
                     <code className="leaderboard-link" title={item.magnetLink}>
                       {item.magnetLink}
                     </code>
-                    <button
-                      className="link-button copy-link-button"
-                      type="button"
-                      onClick={() => copyMagnet(item)}
-                      title="复制完整磁力链接"
-                    >
-                      <Copy size={14} />
-                      {copiedHash === item.infoHash ? "已复制" : "复制"}
-                    </button>
-                  </div>
-                ) : null}
+                  ) : (
+                    <span className="leaderboard-locked-link">
+                      注册 / 登录解锁完整链接
+                    </span>
+                  )}
+                  <button
+                    className="link-button copy-link-button"
+                    type="button"
+                    onClick={() => copyMagnet(item)}
+                    title={
+                      props.user
+                        ? "复制完整磁力链接"
+                        : "注册或登录后复制完整磁力链接"
+                    }
+                    disabled={Boolean(props.user) && !item.magnetLink}
+                  >
+                    <Copy size={14} />
+                    {copiedHash === item.infoHash ? "已复制" : "复制链接"}
+                  </button>
+                </div>
               </div>
               <span
                 className={`leaderboard-score ${
@@ -514,8 +398,19 @@ function LeaderboardPanel(props: {
   );
 }
 
-function AuthBox({ onSignedIn }: { onSignedIn: (user: SafeUserDto) => void }) {
-  const [open, setOpen] = useState(false);
+function AuthBox({
+  onSignedIn,
+  open,
+  prompt,
+  onOpen,
+  onClose,
+}: {
+  onSignedIn: (user: SafeUserDto) => void;
+  open: boolean;
+  prompt: string;
+  onOpen: () => void;
+  onClose: () => void;
+}) {
   const [mode, setMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -533,7 +428,7 @@ function AuthBox({ onSignedIn }: { onSignedIn: (user: SafeUserDto) => void }) {
           : await api.register(email, password);
       onSignedIn(response.user);
       setPassword("");
-      setOpen(false);
+      onClose();
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -542,16 +437,16 @@ function AuthBox({ onSignedIn }: { onSignedIn: (user: SafeUserDto) => void }) {
   }
   return (
     <>
-      <button className="primary-button small" onClick={() => setOpen(true)}>
+      <button className="primary-button small" onClick={onOpen}>
         <UserRound size={15} />
         登录 / 注册
       </button>
       {open ? (
         <Dialog
           title={mode === "login" ? "欢迎回来" : "创建账号"}
-          description="登录后保存验牌历史、收藏与社区反馈。"
+          description={prompt || "登录后保存验牌历史、收藏与社区反馈。"}
           className="auth-dialog"
-          onClose={() => setOpen(false)}
+          onClose={onClose}
         >
           <form className="auth-form" onSubmit={submit}>
             <label>
@@ -643,7 +538,7 @@ function LibraryView({ user }: { user: SafeUserDto | null }) {
           title: item.data.name || item.data.infoHash,
           meta: `${formatDate(item.queriedAt)} · ${item.source} · ${formatScore(item.data.score)} 分`,
           status: item.data.status,
-          magnetLink: item.magnetLink
+          magnetLink: item.magnetLink,
         }))}
       />
       <ListPanel
@@ -654,7 +549,7 @@ function LibraryView({ user }: { user: SafeUserDto | null }) {
           id: `${item.favoritedAt}-${item.data.infoHash}`,
           title: item.data.name || item.data.infoHash,
           meta: `${formatDate(item.favoritedAt)} · ${formatBytes(item.data.size)} · ${formatScore(item.data.score)} 分`,
-          status: item.data.status
+          status: item.data.status,
         }))}
       />
       {message ? <p className="inline-status">{message}</p> : null}
@@ -668,7 +563,7 @@ function AdminView({ user }: { user: SafeUserDto | null }) {
   const [settings, setSettings] = useState({
     screenshotsEnabled: true,
     guestRateLimitPerHour: 30,
-    userRateLimitPerHour: 120
+    userRateLimitPerHour: 120,
   });
   const [users, setUsers] = useState<SafeUserDto[]>([]);
   const [suggestions, setSuggestions] = useState<SuggestionDto[]>([]);
@@ -697,7 +592,7 @@ function AdminView({ user }: { user: SafeUserDto | null }) {
   async function updateScreenshots(enabled: boolean) {
     try {
       const response = await api.updateSettings({
-        screenshotsEnabled: enabled
+        screenshotsEnabled: enabled,
       });
       setSettings(response.settings);
       setMessage("");
@@ -762,7 +657,7 @@ function AdminView({ user }: { user: SafeUserDto | null }) {
               id: item.id,
               title: item.email,
               meta: `${item.role} · ${formatDate(item.createdAt)}`,
-              status: item.role
+              status: item.role,
             }))}
           />
           <ListPanel
@@ -773,7 +668,7 @@ function AdminView({ user }: { user: SafeUserDto | null }) {
               id: item.id,
               title: item.content,
               meta: `用户名：${item.username || item.email || "游客"} · ${formatDate(item.createdAt)}`,
-              status: "suggestion"
+              status: "suggestion",
             }))}
           />
         </div>
@@ -850,16 +745,6 @@ function ListPanel(props: {
   );
 }
 
-function EmptyResult() {
-  return (
-    <div className="empty-result">
-      <Search size={30} />
-      <span>等待验牌</span>
-      <p>贴上磁力链接后，先偷看文件名、大小、文件数和截图，再决定要不要下。</p>
-    </div>
-  );
-}
-
 function Gate({ title }: { title: string }) {
   return (
     <div className="gate">
@@ -900,7 +785,7 @@ function formatDate(value: number): string {
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
-    minute: "2-digit"
+    minute: "2-digit",
   }).format(new Date(value));
 }
 

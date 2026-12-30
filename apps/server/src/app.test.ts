@@ -1,4 +1,7 @@
 import Database from "better-sqlite3";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "./app";
 import { createDatabase, ensureSchema } from "./db";
@@ -44,6 +47,83 @@ describe("app API", () => {
   });
 
   let app: ReturnType<typeof createApp>;
+
+  it("allows both configured site origins and does not reflect unconfigured origins", async () => {
+    const origins = [
+      "https://magnet.demonrain.top",
+      "https://woyaoyanpai.demonrain.top",
+    ];
+    const multiDomainApp = createApp({
+      db: createDatabase(sqlite),
+      sqlite,
+      whatslink: client,
+      config: {
+        appOrigin: origins.join(", "),
+        sessionSecret: "test-secret",
+        screenshotsEnabledDefault: true,
+      },
+    });
+    for (const origin of origins) {
+      const response = await multiDomainApp.request("/api/auth/session", {
+        headers: { origin },
+      });
+      expect(response.headers.get("access-control-allow-origin")).toBe(origin);
+      expect(response.headers.get("access-control-allow-credentials")).toBe(
+        "true",
+      );
+      const preflight = await multiDomainApp.request("/api/magnets/resolve", {
+        method: "OPTIONS",
+        headers: {
+          origin,
+          "access-control-request-method": "POST",
+          "access-control-request-headers": "content-type",
+        },
+      });
+      expect(preflight.status).toBe(204);
+      expect(preflight.headers.get("access-control-allow-origin")).toBe(origin);
+    }
+    const rejected = await multiDomainApp.request("/api/auth/session", {
+      headers: { origin: "https://unconfigured.example" },
+    });
+    expect(rejected.headers.get("access-control-allow-origin")).toBeNull();
+  });
+
+  it("serves root-level product assets instead of the SPA shell, while unknown APIs stay JSON", async () => {
+    const root = mkdtempSync(join(tmpdir(), "yanpai-static-"));
+    try {
+      writeFileSync(join(root, "index.html"), "<html>App shell</html>");
+      writeFileSync(
+        join(root, "favicon.svg"),
+        '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+      );
+      writeFileSync(join(root, "site.webmanifest"), '{"name":"窝要验牌"}');
+      const staticApp = createApp({
+        db: createDatabase(sqlite),
+        sqlite,
+        whatslink: client,
+        config: {
+          appOrigin: "https://magnet.demonrain.top",
+          sessionSecret: "test-secret",
+          screenshotsEnabledDefault: true,
+          staticRoot: root,
+        },
+      });
+      const icon = await staticApp.request("/favicon.svg");
+      expect(icon.status).toBe(200);
+      expect(icon.headers.get("content-type")).toContain("image/svg+xml");
+      expect(await icon.text()).toContain("<svg");
+      const manifest = await staticApp.request("/site.webmanifest");
+      expect(await manifest.json()).toEqual({ name: "窝要验牌" });
+      expect(await (await staticApp.request("/client-route")).text()).toContain(
+        "App shell",
+      );
+      const missing = await staticApp.request("/api/missing");
+      expect(missing.status).toBe(404);
+      expect(await missing.json()).toEqual({ error: "NOT_FOUND" });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   async function account(admin = false) {
     const response = await app.request("/api/auth/register", {

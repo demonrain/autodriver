@@ -6,17 +6,17 @@ import {
   render,
   screen,
   waitFor,
-  within
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { api, ApiError } from "./api";
-import { BatchView } from "./BatchView";
+import { InspectionForm } from "./InspectionForm";
 import { RecentQueries } from "./RecentQueries";
 import { PreviewGallery } from "./PreviewGallery";
 import type {
   AdminQueriesDto,
-  SafeUserDto
+  SafeUserDto,
 } from "../../../packages/shared/src";
 
 const hash = "a".repeat(40);
@@ -25,7 +25,7 @@ const admin: SafeUserDto = {
   id: "admin",
   email: "admin@example.com",
   role: "admin",
-  createdAt: 1700000000000
+  createdAt: 1700000000000,
 };
 const resolution = {
   source: "cache" as const,
@@ -41,8 +41,8 @@ const resolution = {
     screenshots: [],
     fetchedAt: 1700000000000,
     expiresAt: 1800000000000,
-    score: 0
-  }
+    score: 0,
+  },
 };
 
 HTMLDialogElement.prototype.showModal ??= function () {
@@ -69,9 +69,9 @@ function queryPage(page: number): AdminQueriesDto {
         size: 1024,
         source: "cache",
         status: "ok",
-        magnetLink: `magnet:?xt=urn:btih:${hash}`
-      }
-    ]
+        magnetLink: `magnet:?xt=urn:btih:${hash}`,
+      },
+    ],
   };
 }
 
@@ -82,20 +82,20 @@ beforeEach(() => {
     settings: {
       screenshotsEnabled: true,
       guestRateLimitPerHour: 30,
-      userRateLimitPerHour: 120
-    }
+      userRateLimitPerHour: 120,
+    },
   });
   vi.spyOn(api, "leaderboard").mockResolvedValue({
     items: [],
-    linksVisible: false
+    linksVisible: false,
   });
   vi.spyOn(HTMLDialogElement.prototype, "showModal").mockImplementation(
     function (this: HTMLDialogElement) {
       this.setAttribute("open", "");
-    }
+    },
   );
   vi.spyOn(HTMLDialogElement.prototype, "close").mockImplementation(function (
-    this: HTMLDialogElement
+    this: HTMLDialogElement,
   ) {
     this.removeAttribute("open");
   });
@@ -106,17 +106,85 @@ afterEach(() => {
 });
 
 describe("App", () => {
-  it("renders the search workflow and switches to accessible batch input", async () => {
+  it("uses one input for single and batch inspections without mode tabs", async () => {
     render(<App />);
-    expect(screen.getByText("窝要验牌")).toBeInTheDocument();
+    expect(screen.getAllByText("窝要验牌").length).toBeGreaterThan(0);
+    expect(screen.getByRole("heading", { name: /先偷看一眼/ })).toBeVisible();
+    const input = screen.getByLabelText(/磁力链接 \/ Hash/);
+    expect(input).toBeVisible();
+    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+    expect(screen.getByText(/支持批量验牌，每行一条/)).toBeVisible();
+    fireEvent.change(input, { target: { value: `${hash}\n${otherHash}` } });
     expect(
-      screen.getByRole("heading", { name: /先偷看一眼/ })
-    ).toBeInTheDocument();
-    expect(screen.getByLabelText(/磁力链接 \/ Hash/)).toBeVisible();
-    fireEvent.click(screen.getByRole("tab", { name: /批量验牌/ }));
-    expect(screen.getByLabelText(/批量链接/)).toBeVisible();
-    expect(screen.getByLabelText(/磁力链接 \/ Hash/)).not.toBeVisible();
+      screen.getByRole("button", { name: "开始验牌（2 条）" }),
+    ).toBeEnabled();
     await waitFor(() => expect(api.leaderboard).toHaveBeenCalled());
+  });
+
+  it("prompts guests to register or log in instead of copying a leaderboard link", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    vi.mocked(api.leaderboard).mockResolvedValue({
+      linksVisible: false,
+      items: [
+        {
+          infoHash: "rank-1",
+          name: "Ranked resource",
+          status: "ok",
+          size: 1024,
+          count: 1,
+          score: 5,
+          voteCount: 7,
+        },
+      ],
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "复制链接" }));
+    const dialog = screen.getByRole("dialog", { name: "欢迎回来" });
+    expect(
+      within(dialog).getByText(
+        "注册或登录后，即可复制排行榜中的完整磁力链接。",
+      ),
+    ).toBeVisible();
+    expect(writeText).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain("magnet:?xt=");
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "还没有账号？注册" }),
+    );
+    expect(screen.getByRole("dialog", { name: "创建账号" })).toBeVisible();
+  });
+
+  it("copies the full leaderboard link for signed-in users", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    vi.mocked(api.session).mockResolvedValue({ user: admin });
+    vi.mocked(api.leaderboard).mockResolvedValue({
+      linksVisible: true,
+      items: [
+        {
+          infoHash: hash,
+          name: "Ranked resource",
+          status: "ok",
+          size: 1024,
+          count: 1,
+          score: 5,
+          voteCount: 7,
+          magnetLink: `magnet:?xt=urn:btih:${hash}`,
+        },
+      ],
+    });
+    render(<App />);
+    await screen.findByText("已登录：可查看并复制完整磁力链接");
+    fireEvent.click(screen.getByRole("button", { name: "复制链接" }));
+    await screen.findByRole("button", { name: "已复制" });
+    expect(writeText).toHaveBeenCalledWith(`magnet:?xt=urn:btih:${hash}`);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("shows the suggestion author account in admin", async () => {
@@ -126,12 +194,12 @@ describe("App", () => {
       settings: {
         screenshotsEnabled: true,
         guestRateLimitPerHour: 30,
-        userRateLimitPerHour: 120
-      }
+        userRateLimitPerHour: 120,
+      },
     });
     vi.spyOn(api, "adminUsers").mockResolvedValue({ items: [] });
     vi.spyOn(api, "adminHealth").mockResolvedValue({
-      whatslink: { ok: true, latencyMs: 20 }
+      whatslink: { ok: true, latencyMs: 20 },
     });
     vi.spyOn(api, "adminSuggestions").mockResolvedValue({
       items: [
@@ -141,9 +209,9 @@ describe("App", () => {
           email: "writer@example.com",
           username: "writer@example.com",
           actorKey: "user:u1",
-          createdAt: 1700000000000
-        }
-      ]
+          createdAt: 1700000000000,
+        },
+      ],
     });
     vi.spyOn(api, "adminQueries").mockResolvedValue(queryPage(1));
     render(<App />);
@@ -153,27 +221,61 @@ describe("App", () => {
 });
 
 describe("batch inspection", () => {
+  it("automatically opens a single result and normalizes a bare hash", async () => {
+    const resolve = vi
+      .spyOn(api, "resolveMagnet")
+      .mockResolvedValue(resolution);
+    render(<InspectionForm user={null} onScoreChanged={() => undefined} />);
+    fireEvent.change(screen.getByLabelText(/磁力链接 \/ Hash/), {
+      target: { value: hash },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "开始验牌" }));
+    expect(
+      await screen.findByRole("heading", { name: "Example resource" }),
+    ).toBeVisible();
+    expect(resolve).toHaveBeenCalledWith(`magnet:?xt=urn:btih:${hash}`);
+    expect(screen.getByLabelText(/磁力链接 \/ Hash/)).toHaveValue(
+      `magnet:?xt=urn:btih:${hash}`,
+    );
+    expect(
+      screen.queryByRole("button", { name: "查看结果 1" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps entered links when visiting another page", async () => {
+    render(<App />);
+    fireEvent.change(screen.getByLabelText(/磁力链接 \/ Hash/), {
+      target: { value: hash },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "历史收藏" }));
+    fireEvent.click(screen.getByRole("button", { name: "验牌" }));
+    expect(screen.getByLabelText(/磁力链接 \/ Hash/)).toHaveValue(hash);
+    await waitFor(() => expect(api.leaderboard).toHaveBeenCalled());
+  });
+
   it("deduplicates links and continues after an individual failure, retrying only failed items", async () => {
     const resolve = vi
       .spyOn(api, "resolveMagnet")
       .mockRejectedValueOnce(new Error("network"))
       .mockResolvedValueOnce({
         ...resolution,
-        data: { ...resolution.data, infoHash: otherHash }
+        data: { ...resolution.data, infoHash: otherHash },
       })
       .mockResolvedValue(resolution);
-    render(<BatchView user={null} onScoreChanged={() => undefined} />);
-    fireEvent.change(screen.getByLabelText(/批量链接/), {
-      target: { value: `${hash}\nmagnet:?xt=urn:btih:${hash}\n${otherHash}` }
+    render(<InspectionForm user={null} onScoreChanged={() => undefined} />);
+    fireEvent.change(screen.getByLabelText(/磁力链接 \/ Hash/), {
+      target: { value: `${hash}\nmagnet:?xt=urn:btih:${hash}\n${otherHash}` },
     });
-    fireEvent.click(screen.getByRole("button", { name: "开始批量验牌" }));
+    fireEvent.click(screen.getByRole("button", { name: /开始验牌/ }));
     await screen.findByText("本批验牌已完成");
     expect(resolve).toHaveBeenCalledTimes(2);
     expect(screen.getByText("请求失败，请稍后重试")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: /继续 \/ 重试/ }));
     await waitFor(() => expect(resolve).toHaveBeenCalledTimes(3));
     await waitFor(() =>
-      expect(screen.queryByText("请求失败，请稍后重试")).not.toBeInTheDocument()
+      expect(
+        screen.queryByText("请求失败，请稍后重试"),
+      ).not.toBeInTheDocument(),
     );
   });
 
@@ -183,13 +285,13 @@ describe("batch inspection", () => {
       () =>
         new Promise((done) => {
           finish = done;
-        })
+        }),
     );
-    render(<BatchView user={null} onScoreChanged={() => undefined} />);
-    fireEvent.change(screen.getByLabelText(/批量链接/), {
-      target: { value: `${hash}\n${otherHash}` }
+    render(<InspectionForm user={null} onScoreChanged={() => undefined} />);
+    fireEvent.change(screen.getByLabelText(/磁力链接 \/ Hash/), {
+      target: { value: `${hash}\n${otherHash}` },
     });
-    fireEvent.click(screen.getByRole("button", { name: "开始批量验牌" }));
+    fireEvent.click(screen.getByRole("button", { name: /开始验牌/ }));
     fireEvent.click(screen.getByRole("button", { name: "停止队列" }));
     finish(resolution);
     await screen.findByText("队列已暂停");
@@ -198,13 +300,13 @@ describe("batch inspection", () => {
 
   it("rejects invalid rows before sending requests", async () => {
     const resolve = vi.spyOn(api, "resolveMagnet");
-    render(<BatchView user={null} onScoreChanged={() => undefined} />);
-    fireEvent.change(screen.getByLabelText(/批量链接/), {
-      target: { value: `${hash}\ninvalid` }
+    render(<InspectionForm user={null} onScoreChanged={() => undefined} />);
+    fireEvent.change(screen.getByLabelText(/磁力链接 \/ Hash/), {
+      target: { value: `${hash}\ninvalid` },
     });
-    fireEvent.click(screen.getByRole("button", { name: "开始批量验牌" }));
+    fireEvent.click(screen.getByRole("button", { name: /开始验牌/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "第 2 行格式不正确"
+      "第 2 行格式不正确",
     );
     expect(resolve).not.toHaveBeenCalled();
   });
@@ -213,11 +315,11 @@ describe("batch inspection", () => {
     const resolve = vi
       .spyOn(api, "resolveMagnet")
       .mockRejectedValue(new ApiError("RATE_LIMITED", 429, {}));
-    render(<BatchView user={null} onScoreChanged={() => undefined} />);
-    fireEvent.change(screen.getByLabelText(/批量链接/), {
-      target: { value: `${hash}\n${otherHash}` }
+    render(<InspectionForm user={null} onScoreChanged={() => undefined} />);
+    fireEvent.change(screen.getByLabelText(/磁力链接 \/ Hash/), {
+      target: { value: `${hash}\n${otherHash}` },
     });
-    fireEvent.click(screen.getByRole("button", { name: "开始批量验牌" }));
+    fireEvent.click(screen.getByRole("button", { name: /开始验牌/ }));
     await screen.findByText("队列已暂停");
     expect(resolve).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("alert")).toHaveTextContent("已达到查询频率限制");
@@ -238,7 +340,7 @@ describe("recent queries", () => {
     expect(await screen.findByText("用户名：member@example.com")).toBeVisible();
     expect(screen.getByText(/2023/).closest("time")).toHaveAttribute(
       "datetime",
-      "2023-11-14T22:13:20.000Z"
+      "2023-11-14T22:13:20.000Z",
     );
     fireEvent.click(screen.getByRole("button", { name: "下一页" }));
     expect(await screen.findByText("Resource page 2")).toBeVisible();
@@ -263,9 +365,9 @@ describe("preview gallery", () => {
         infoHash={hash}
         screenshots={Array.from({ length: 12 }, (_, index) => ({
           time: index * 30,
-          screenshot: `https://example.test/frame${index}.png`
+          screenshot: `https://example.test/frame${index}.png`,
         }))}
-      />
+      />,
     );
     expect(screen.getAllByRole("img")).toHaveLength(12);
     fireEvent.click(screen.getByRole("button", { name: "显示全部预览" }));

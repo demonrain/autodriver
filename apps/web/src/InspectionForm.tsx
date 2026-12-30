@@ -5,13 +5,14 @@ import {
   ChevronUp,
   Layers3,
   RotateCcw,
-  Square
+  Search,
+  Square,
 } from "lucide-react";
 import {
   BATCH_LIMIT,
   parseBatchInput,
   parseMagnetLink,
-  type SafeUserDto
+  type SafeUserDto,
 } from "../../../packages/shared/src";
 import { ApiError } from "./api";
 import { errorMessage, resolveLink, type Resolution } from "./resolve";
@@ -25,9 +26,9 @@ type BatchItem = {
   error?: string;
 };
 
-export function BatchView({
+export function InspectionForm({
   user,
-  onScoreChanged
+  onScoreChanged,
 }: {
   user: SafeUserDto | null;
   onScoreChanged: () => void;
@@ -53,7 +54,7 @@ export function BatchView({
   function update(id: string, change: Partial<BatchItem>) {
     if (mounted.current)
       setItems((current) =>
-        current.map((item) => (item.id === id ? { ...item, ...change } : item))
+        current.map((item) => (item.id === id ? { ...item, ...change } : item)),
       );
   }
 
@@ -79,7 +80,7 @@ export function BatchView({
             stop.current = true;
             if (mounted.current)
               setMessage(
-                "已达到查询频率限制，队列已暂停。稍后可继续未完成项。"
+                "已达到查询频率限制，队列已暂停。稍后可继续未完成项。",
               );
           }
         }
@@ -96,7 +97,7 @@ export function BatchView({
   function start() {
     if (parsed.invalidLines.length) {
       setMessage(
-        `第 ${parsed.invalidLines.join("、")} 行格式不正确，请每行填写一个完整磁力链接或 Hash。`
+        `第 ${parsed.invalidLines.join("、")} 行格式不正确，请每行填写一个完整磁力链接或 Hash。`,
       );
       return;
     }
@@ -108,39 +109,71 @@ export function BatchView({
       setMessage(`每批最多 ${BATCH_LIMIT} 条，请分批验牌。`);
       return;
     }
+    setInput(parsed.magnets.join("\n"));
     setExpanded(null);
     void run(
       parsed.magnets.map((magnet) => ({
         id: parseMagnetLink(magnet).infoHash,
         magnet,
-        phase: "queued"
-      }))
+        phase: "queued",
+      })),
     );
   }
 
   const completed = items.filter(
-    (item) => item.phase === "done" || item.phase === "error"
+    (item) => item.phase === "done" || item.phase === "error",
   ).length;
   const retryable = items.some(
-    (item) => item.phase === "error" || item.phase === "queued"
+    (item) => item.phase === "error" || item.phase === "queued",
   );
+  const single = items.length === 1 ? items[0] : null;
+
+  function renderResult(item: BatchItem) {
+    if (!item.resolution) return null;
+    return (
+      <ResultPanel
+        key={item.id}
+        result={item.resolution.data}
+        source={item.resolution.source}
+        screenshotsEnabled={item.resolution.screenshotsEnabled}
+        user={user}
+        onScoreChanged={onScoreChanged}
+        onResultChange={(data) => {
+          if (data)
+            update(item.id, {
+              resolution: { ...item.resolution!, data },
+            });
+        }}
+      />
+    );
+  }
+
   return (
-    <div className="batch-view">
-      <label className="field-label" htmlFor="batch-links">
-        批量链接 <span>每行一个，最多 {BATCH_LIMIT} 条</span>
+    <div className="inspection-form">
+      <div className="batch-tip" id="batch-tip">
+        <Layers3 size={18} aria-hidden="true" />
+        <span>
+          <strong>一条、多条，都在这里验</strong>支持批量验牌，每行一条，最多{" "}
+          {BATCH_LIMIT} 条，自动去重。
+        </span>
+      </div>
+      <label className="field-label" htmlFor="magnet-input">
+        磁力链接 / Hash <span>支持 40 位或 32 位 Hash 自动补全</span>
       </label>
       <textarea
-        id="batch-links"
+        id="magnet-input"
         className="batch-input"
+        aria-describedby="batch-tip input-caption"
+        spellCheck={false}
         value={input}
         disabled={busy}
         maxLength={BATCH_LIMIT * 4096}
         onChange={(event) => setInput(event.target.value)}
         placeholder={
-          "magnet:?xt=urn:btih:…\n或 40 位 / 32 位 Hash\n每行填写一条，自动去重"
+          "粘贴磁力链接，或直接输入 40 位 / 32 位 Hash\n想批量验牌？换行继续粘贴，每行一条即可。"
         }
       />
-      <div className="input-caption">
+      <div className="input-caption" id="input-caption">
         <span>
           已识别 {parsed.magnets.length} 条
           {parsed.duplicateCount ? ` · 已去重 ${parsed.duplicateCount} 条` : ""}
@@ -153,9 +186,25 @@ export function BatchView({
           disabled={busy || !input.trim()}
           onClick={start}
         >
-          <Layers3 size={18} />
-          {busy ? "批量验牌中" : "开始批量验牌"}
+          <Search size={18} />
+          {busy
+            ? "验牌中…"
+            : parsed.magnets.length > 1
+              ? `开始验牌（${parsed.magnets.length} 条）`
+              : "开始验牌"}
         </button>
+        {!busy ? (
+          <button
+            className="secondary-button"
+            onClick={() =>
+              setInput(
+                "magnet:?xt=urn:btih:7c1da06ef6898eaf9cabf879e44450417f5ae63f&dn=ROYD-327-C",
+              )
+            }
+          >
+            填入示例
+          </button>
+        ) : null}
         {busy ? (
           <button
             className="secondary-button"
@@ -177,8 +226,8 @@ export function BatchView({
                 items.map((item) =>
                   item.phase === "done"
                     ? item
-                    : { ...item, phase: "queued", error: undefined }
-                )
+                    : { ...item, phase: "queued", error: undefined },
+                ),
               )
             }
           >
@@ -192,7 +241,20 @@ export function BatchView({
           {message}
         </p>
       ) : null}
-      {items.length ? (
+      {single ? (
+        single.resolution ? (
+          renderResult(single)
+        ) : single.phase === "loading" ? (
+          <div className="loading-result" role="status">
+            <span className="spinner" />
+            正在获取资源信息与预览…
+          </div>
+        ) : single.error ? (
+          <p className="inline-status error-text" role="alert">
+            {single.error}
+          </p>
+        ) : null
+      ) : items.length ? (
         <>
           <div className="batch-progress" role="status">
             <span>
@@ -262,22 +324,7 @@ export function BatchView({
                     <span className="spinner" />
                   ) : null}
                 </div>
-                {expanded === item.id && item.resolution ? (
-                  <ResultPanel
-                    key={item.id}
-                    result={item.resolution.data}
-                    source={item.resolution.source}
-                    screenshotsEnabled={item.resolution.screenshotsEnabled}
-                    user={user}
-                    onScoreChanged={onScoreChanged}
-                    onResultChange={(data) => {
-                      if (data)
-                        update(item.id, {
-                          resolution: { ...item.resolution!, data }
-                        });
-                    }}
-                  />
-                ) : null}
+                {expanded === item.id ? renderResult(item) : null}
               </article>
             ))}
           </div>
@@ -286,8 +333,10 @@ export function BatchView({
         <div className="batch-empty">
           <Layers3 size={24} />
           <div>
-            <strong>一次提交，逐条查看</strong>
-            <p>支持磁力链接与 Hash 混合输入，完成后展开结果查看预览。</p>
+            <strong>先看牌面，再做决定</strong>
+            <p>
+              文件名、大小、文件数与预览帧，一次看清。多条链接会自动排队查询。
+            </p>
           </div>
         </div>
       )}

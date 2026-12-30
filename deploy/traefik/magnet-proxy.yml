@@ -1,0 +1,33 @@
+http:
+  routers:
+    magnet-proxy:
+      rule: "Host(`magnet.demonrain.top`) || Host(`woyaoyanpai.demonrain.top`)"
+      entryPoints:
+        - websecure
+      middlewares:
+        - magnet-host-rewrite
+      service: magnet-proxy
+      tls:
+        certResolver: letsencrypt
+        domains:
+          - main: "demonrain.top"
+            sans:
+              - "*.demonrain.top"
+
+  middlewares:
+    magnet-host-rewrite:
+      headers:
+        customRequestHeaders:
+          Host: "magnet.demonrain.ccwu.cc"
+
+  services:
+    magnet-proxy:
+      loadBalancer:
+        serversTransport: magnet-transport
+        servers:
+          - url: "https://138.2.8.61"
+
+  serversTransports:
+    magnet-transport:
+      serverName: magnet.demonrain.ccwu.cc
+      insecureSkipVerify: true
