@@ -3,7 +3,8 @@ import {
   integer,
   primaryKey,
   sqliteTable,
-  text
+  text,
+  uniqueIndex
 } from "drizzle-orm/sqlite-core";
 
 export const users = sqliteTable("users", {
@@ -47,8 +48,11 @@ export const queryEvents = sqliteTable("query_events", {
   infoHash: text("info_hash").notNull(),
   status: text("status", { enum: ["ok", "unknown", "error"] }).notNull(),
   source: text("source", { enum: ["cache", "upstream", "error"] }).notNull(),
-  createdAt: integer("created_at").notNull()
-});
+  createdAt: integer("created_at").notNull(),
+  queryCount: integer("query_count").notNull().default(1)
+}, (table) => ({
+  actorHash: uniqueIndex("idx_query_events_actor_hash").on(table.actorKey, table.infoHash)
+}));
 
 export const favorites = sqliteTable(
   "favorites",

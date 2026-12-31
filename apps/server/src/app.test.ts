@@ -208,6 +208,60 @@ describe("app API", () => {
     expect(sqlite.prepare("SELECT COUNT(*) AS total FROM query_events").get()).toEqual({ total: 0 });
   });
 
+  it("increments normalized duplicate queries, updates recency and exposes occurrence counts without changing pagination totals", async () => {
+    const { cookie } = await account(true);
+    let now = 1800000000000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const resolve = (input: string, headers: Record<string, string> = { cookie }) => app.request("/api/magnets/resolve", {
+      method: "POST", headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify({ magnet: input })
+    });
+    try {
+      expect((await resolve(magnet)).status).toBe(200);
+      now++;
+      const hash = "7c1da06ef6898eaf9cabf879e44450417f5ae63f";
+      expect((await resolve(`magnet:?xt=urn:btih:${hash.toUpperCase()}&dn=Another-name`)).status).toBe(200);
+      now++;
+      await resolve(`magnet:?xt=urn:btih:${"b".repeat(40)}`);
+      now++;
+      await resolve(magnet);
+      const get = async (path: string) => (await app.request(path, { headers: { cookie } })).json();
+      const history = await get("/api/me/history?pageSize=1");
+      expect(history).toMatchObject({ total: 2, totalPages: 2, items: [{ queryCount: 3, queriedAt: now, source: "cache", data: { infoHash: hash } }] });
+      const queries = await get(`/api/admin/queries?search=${hash}`);
+      expect(queries).toMatchObject({ total: 1, items: [{ queryCount: 3, queriedAt: now, status: "ok", source: "cache" }] });
+      const before = sqlite.prepare("SELECT * FROM query_events ORDER BY id").all();
+      for (const scope of ["admin", "me"]) {
+        expect((await app.request(`/api/${scope}/magnets/resolve`, {
+          method: "POST", headers: { "content-type": "application/json", cookie }, body: JSON.stringify({ magnet })
+        })).status).toBe(200);
+      }
+      expect(sqlite.prepare("SELECT * FROM query_events ORDER BY id").all()).toEqual(before);
+      for (const ip of ["1.1.1.1", "1.1.1.1", "2.2.2.2"]) {
+        await resolve(magnet, { "x-forwarded-for": ip });
+      }
+      expect(await get(`/api/admin/queries?search=${hash}`)).toMatchObject({ total: 3 });
+      expect(await get("/api/me/history")).toMatchObject({ total: 2, items: [expect.objectContaining({ queryCount: 3 }), expect.objectContaining({ queryCount: 1 })] });
+      expect(await get("/api/admin/stats")).toMatchObject({ stats: { queries: 7 } });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("atomically counts simultaneous cache hits and includes failed queries without bypassing quotas", async () => {
+    const { cookie } = await account(true);
+    const options = { method: "POST", headers: { "content-type": "application/json", cookie }, body: JSON.stringify({ magnet }) };
+    vi.mocked(client.resolve).mockRejectedValueOnce(new Error("upstream down"));
+    expect((await app.request("/api/magnets/resolve", options)).status).toBe(502);
+    const replies = await Promise.all(Array.from({ length: 8 }, () => app.request("/api/magnets/resolve", options)));
+    expect(replies.every((reply) => reply.status === 200)).toBe(true);
+    expect(sqlite.prepare("SELECT query_count,status,source FROM query_events").all()).toEqual([{ query_count: 9, status: "error", source: "cache" }]);
+    const { SETTING_KEYS, setSetting } = await import("./settings");
+    setSetting(createDatabase(sqlite), SETTING_KEYS.userRateLimitPerHour, "9");
+    expect((await app.request("/api/magnets/resolve", options)).status).toBe(429);
+    expect(sqlite.prepare("SELECT SUM(query_count) AS total FROM query_events").get()).toEqual({ total: 9 });
+  });
+
   function seedLibrary(userId: string, count = 65) {
     const metadata = sqlite.prepare("INSERT INTO magnet_metadata (info_hash,status,name,fetched_at,expires_at,updated_at) VALUES (?,'ok',?,1,9999999999999,1)");
     const query = sqlite.prepare("INSERT INTO query_events (id,user_id,actor_key,info_hash,status,source,created_at) VALUES (?,?,?,?,'ok','cache',1700000000000)");
@@ -225,7 +279,7 @@ describe("app API", () => {
     seedLibrary(user.id);
     sqlite.prepare("INSERT INTO users (id,email,password_hash,role,created_at) VALUES ('other','other@test.local','unused','user',1)").run();
     sqlite.prepare("INSERT INTO favorites VALUES ('other',?,1)").run("0".repeat(40));
-    sqlite.prepare("INSERT INTO query_events VALUES ('other','other','user:other',?,'ok','cache',1)").run("0".repeat(40));
+    sqlite.prepare("INSERT INTO query_events (id,user_id,actor_key,info_hash,status,source,created_at) VALUES ('other','other','user:other',?,'ok','cache',1)").run("0".repeat(40));
     const get = async (query: string) => (await app.request(`/api/me/${kind}?${query}`, { headers: { cookie } })).json();
     const first = await get("pageSize=50");
     const last = await get("pageSize=50&page=2");
@@ -275,7 +329,7 @@ describe("app API", () => {
   it("searches recent queries by resource name, hash, username and guest with filtered totals", async () => {
     const { cookie, user } = await account(true);
     seedLibrary(user.id);
-    sqlite.prepare("INSERT INTO query_events VALUES ('guest',NULL,'guest:test',?,'error','error',2)").run("f".repeat(40));
+    sqlite.prepare("INSERT INTO query_events (id,user_id,actor_key,info_hash,status,source,created_at) VALUES ('guest',NULL,'guest:test',?,'error','error',2)").run("f".repeat(40));
     const get = async (search: string) => (await app.request(`/api/admin/queries?pageSize=10&search=${encodeURIComponent(search)}`, { headers: { cookie } })).json();
     expect(await get("alpha")).toMatchObject({ total: 32, totalPages: 4 });
     expect(await get(user.email)).toMatchObject({ total: 65, totalPages: 7 });
@@ -295,7 +349,7 @@ describe("app API", () => {
         `q${i}`,
         i % 2 ? null : user.id,
         i % 2 ? "guest:1.2.3.4" : `user:${user.id}`,
-        "a".repeat(40),
+        i.toString(16).padStart(40, "0"),
         1700000000000
       );
     const first = await (
@@ -319,7 +373,8 @@ describe("app API", () => {
       id: "q24",
       username: user.email,
       queriedAt: 1700000000000,
-      infoHash: "a".repeat(40)
+      infoHash: (24).toString(16).padStart(40, "0"),
+      queryCount: 1
     });
     expect(first.items[1].username).toBeNull();
     expect(second.items[0].id).toBe("q14");

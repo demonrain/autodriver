@@ -62,7 +62,7 @@ export function RecentQueries({ user }: { user: SafeUserDto }) {
           <RefreshCw size={16} />
         </button>
       </div>
-      <p className="panel-description">查看用户查询，直接打开弹窗验牌。</p>
+      <p className="panel-description">同一用户对相同资源的查询合并显示，次数累计，时间为最近查询时间。</p>
       <SearchForm label="搜索最近查询" placeholder="搜索资源名称、Hash 或用户名" onSearch={(term) => {
         setSearch(term); setPage(1); setRefresh((value) => value + 1);
       }} />
@@ -104,10 +104,13 @@ export function RecentQueries({ user }: { user: SafeUserDto }) {
                   <UserRound size={13} />
                   用户名：{item.username || "游客"}
                 </span>
-                <time dateTime={new Date(item.queriedAt).toISOString()}>
+                <time title="最近查询时间" dateTime={new Date(item.queriedAt).toISOString()}>
                   <Clock3 size={13} />
                   {formatQueryDate(item.queriedAt)}
                 </time>
+                <span>
+                  查询次数：{item.queryCount}
+                </span>
                 <span>
                   {item.source === "cache"
                     ? "缓存"

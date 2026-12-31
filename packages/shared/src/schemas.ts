@@ -85,6 +85,7 @@ export type AdminQueryDto = {
   source: string;
   status: MagnetStatus;
   queriedAt: number;
+  queryCount: number;
   size: number | null;
   magnetLink: string;
 };
@@ -102,6 +103,7 @@ export type HistoryItemDto = {
   id: string;
   queriedAt: number;
   source: string;
+  queryCount: number;
   magnetLink: string;
   data: MagnetMetadataDto;
 };

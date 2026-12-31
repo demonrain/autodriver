@@ -3,7 +3,7 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { Hono, type Context, type Handler, type MiddlewareHandler } from "hono";
 import { serveStatic } from "@hono/node-server/serve-static";
 import type Database from "better-sqlite3";
-import { and, eq, gt } from "drizzle-orm";
+import { and, eq, gt, sql } from "drizzle-orm";
 import {
   adminSettingsPatchSchema,
   authRequestSchema,
@@ -565,7 +565,7 @@ export function createApp(options: AppOptions) {
     const params = [userId, ...search.params];
     const pagination = pageFor(c, sqlite, from, params);
     const rows = sqlite.prepare(`
-      SELECT ${history ? "qe.id, qe.source," : ""} ${alias}.created_at AS recordedAt,
+      SELECT ${history ? "qe.id, qe.source, qe.query_count AS queryCount," : ""} ${alias}.created_at AS recordedAt,
              mm.info_hash AS infoHash, mm.status, mm.type, mm.file_type AS fileType,
              mm.name, mm.size, mm.count, mm.screenshots_json AS screenshotsJson,
              mm.error, mm.fetched_at AS fetchedAt, mm.expires_at AS expiresAt,
@@ -573,14 +573,14 @@ export function createApp(options: AppOptions) {
       ${from} ORDER BY ${alias}.created_at DESC, ${alias}.rowid DESC
       LIMIT ? OFFSET ?
     `).all(...params, pagination.pageSize, (pagination.page - 1) * pagination.pageSize) as Array<
-      MagnetMetadataRecord & { id?: string; source?: string; recordedAt: number }
+      MagnetMetadataRecord & { id?: string; source?: string; queryCount?: number; recordedAt: number }
     >;
     const screenshotsEnabled = getBooleanSetting(db, SETTING_KEYS.screenshotsEnabled, true);
     return {
       ...pagination,
       items: rows.map((row) => ({
         id: history ? row.id! : row.infoHash,
-        ...(history ? { queriedAt: row.recordedAt, source: row.source! } : { favoritedAt: row.recordedAt }),
+        ...(history ? { queriedAt: row.recordedAt, source: row.source!, queryCount: row.queryCount! } : { favoritedAt: row.recordedAt }),
         magnetLink: buildMagnetLink(row.infoHash, row.name),
         data: metadataToDto(db, row, screenshotsEnabled, c.var.user!.id, `user:${c.var.user!.id}`)
       }))
@@ -707,7 +707,8 @@ export function createApp(options: AppOptions) {
       .prepare(
         `
         SELECT qe.id, qe.info_hash AS infoHash, qe.actor_key AS actorKey,
-               qe.source, qe.status, qe.created_at AS queriedAt,
+               qe.source, qe.status, qe.query_count AS queryCount,
+               qe.created_at AS queriedAt,
                mm.name, mm.size, u.email AS username
         ${from}
         ORDER BY qe.created_at DESC, qe.rowid DESC
@@ -761,7 +762,7 @@ export function createApp(options: AppOptions) {
         `
         SELECT
           (SELECT COUNT(*) FROM users) as users,
-          (SELECT COUNT(*) FROM query_events) as queries,
+          (SELECT COALESCE(SUM(query_count), 0) FROM query_events) as queries,
           (SELECT COUNT(*) FROM favorites) as favorites,
           (SELECT COUNT(*) FROM magnet_metadata WHERE status = 'ok') as cachedOk,
           (SELECT COUNT(*) FROM magnet_metadata WHERE status = 'unknown') as cachedUnknown
@@ -1080,7 +1081,18 @@ function recordQuery(
       infoHash: event.infoHash,
       status: event.status,
       source: event.source,
-      createdAt: Date.now()
+      createdAt: Date.now(),
+      queryCount: 1
+    })
+    .onConflictDoUpdate({
+      target: [queryEvents.actorKey, queryEvents.infoHash],
+      set: {
+        userId: event.user?.id ?? null,
+        status: event.status,
+        source: event.source,
+        createdAt: Date.now(),
+        queryCount: sql`${queryEvents.queryCount} + 1`
+      }
     })
     .run();
 }

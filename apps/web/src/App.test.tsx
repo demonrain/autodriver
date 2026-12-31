@@ -69,6 +69,7 @@ function queryPage(page: number): AdminQueriesDto {
         username: page === 1 ? "member@example.com" : null,
         actorKey: "guest:1.2.3.4",
         queriedAt: 1700000000000,
+        queryCount: 7,
         size: 1024,
         source: "cache",
         status: "ok",
@@ -355,6 +356,7 @@ describe("recent queries", () => {
     expect(queries).toHaveBeenLastCalledWith(2, 20, "");
     expect(screen.queryByText("Resource page 1")).not.toBeInTheDocument();
     expect(screen.getByText("用户名：游客")).toBeVisible();
+    expect(screen.getByText("查询次数：7")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "一键验牌" }));
     const dialog = screen.getByRole("dialog", { name: "一键验牌" });
     expect(await within(dialog).findByText("Example resource")).toBeVisible();
@@ -370,11 +372,12 @@ describe("searchable paginated lists", () => {
   it.each(["history", "favorites"] as const)("paginates %s independently and resets to page one when searching", async (kind) => {
     const load = vi.spyOn(api, kind).mockImplementation(async (page = 1, pageSize = 20, search = "") => ({
       page, pageSize, total: 21, totalPages: 2,
-      items: [{ id: `${kind}-${page}`, queriedAt: 1700000000000, source: "cache", favoritedAt: 1700000000000,
+      items: [{ id: `${kind}-${page}`, queriedAt: 1700000000000, source: "cache", queryCount: 9, favoritedAt: 1700000000000,
         magnetLink: `magnet:?xt=urn:btih:${hash}`, data: { ...resolution.data, name: search || `Page ${page}` } }]
     }));
     render(<ResourceList kind={kind} />);
     await screen.findByText("Page 1");
+    if (kind === "history") expect(screen.getByText("查询 9 次")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "下一页" }));
     await screen.findByText("Page 2");
     expect(load).toHaveBeenLastCalledWith(2, 20, "");

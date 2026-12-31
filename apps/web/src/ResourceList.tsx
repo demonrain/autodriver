@@ -41,8 +41,9 @@ function ResourceRow({ item, onReview }: {
       <span className={`status-dot ${item.data.status}`}>{item.data.status === "ok" ? "已识别" : item.data.status === "unknown" ? "未识别" : "查询异常"}</span>
     </div>
     <div className="resource-meta">
-      <time dateTime={new Date(time).toISOString()}>{new Date(time).toLocaleString("zh-CN", { hour12: false })}</time>
+      <time dateTime={new Date(time).toISOString()}>{"queriedAt" in item ? "最近查询：" : ""}{new Date(time).toLocaleString("zh-CN", { hour12: false })}</time>
       <span>{formatBytes(item.data.size)} · {formatScore(item.data.score)} 分</span>
+      {"queryCount" in item ? <span>查询 {item.queryCount} 次</span> : null}
     </div>
     {onReview ? <>
       <code className="query-hash">{item.data.infoHash}</code>

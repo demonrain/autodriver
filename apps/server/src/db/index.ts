@@ -73,14 +73,12 @@ export function ensureSchema(sqlite: Database.Database): void {
       info_hash TEXT NOT NULL,
       status TEXT NOT NULL CHECK (status IN ('ok', 'unknown', 'error')),
       source TEXT NOT NULL CHECK (source IN ('cache', 'upstream', 'error')),
-      created_at INTEGER NOT NULL
+      created_at INTEGER NOT NULL,
+      query_count INTEGER NOT NULL DEFAULT 1 CHECK (query_count > 0)
     );
 
     CREATE INDEX IF NOT EXISTS idx_query_events_user_created
       ON query_events(user_id, created_at DESC);
-    CREATE INDEX IF NOT EXISTS idx_query_events_created_at
-      ON query_events(created_at DESC);
-
     CREATE TABLE IF NOT EXISTS favorites (
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       info_hash TEXT NOT NULL REFERENCES magnet_metadata(info_hash) ON DELETE CASCADE,
@@ -122,4 +120,52 @@ export function ensureSchema(sqlite: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_suggestions_created_at
       ON suggestions(created_at DESC);
   `);
+
+  sqlite.transaction(() => {
+    const queryColumns = sqlite
+      .prepare("PRAGMA table_info(query_events)")
+      .all() as Array<{ name: string }>;
+    if (!queryColumns.some((column) => column.name === "query_count")) {
+      sqlite.exec(
+        "ALTER TABLE query_events ADD COLUMN query_count INTEGER NOT NULL DEFAULT 1 CHECK (query_count > 0)"
+      );
+    }
+    if (sqlite.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'idx_query_events_actor_hash'").get()) {
+      return;
+    }
+    // Retain the latest result and attribution, while preserving every occurrence.
+    // The unique index is also the marker that this one-time migration completed.
+    sqlite.exec(`
+      WITH ranked AS MATERIALIZED (
+        SELECT id,
+               ROW_NUMBER() OVER (
+                 PARTITION BY actor_key, info_hash
+                 ORDER BY created_at DESC, rowid DESC
+               ) AS position,
+               SUM(query_count) OVER (
+                 PARTITION BY actor_key, info_hash
+               ) AS total_count
+        FROM query_events
+      )
+      UPDATE query_events
+      SET query_count = (SELECT total_count FROM ranked WHERE ranked.id = query_events.id)
+      WHERE id IN (SELECT id FROM ranked WHERE position = 1);
+
+      WITH ranked AS MATERIALIZED (
+        SELECT id,
+               ROW_NUMBER() OVER (
+                 PARTITION BY actor_key, info_hash
+                 ORDER BY created_at DESC, rowid DESC
+               ) AS position
+        FROM query_events
+      )
+      DELETE FROM query_events
+      WHERE id IN (SELECT id FROM ranked WHERE position > 1);
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_query_events_actor_hash
+        ON query_events(actor_key, info_hash);
+      CREATE INDEX IF NOT EXISTS idx_query_events_created_at
+        ON query_events(created_at DESC);
+    `);
+  })();
 }
